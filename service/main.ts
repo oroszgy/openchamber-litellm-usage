@@ -10,6 +10,7 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
+import { createServiceHost } from '@openchamber/sdk';
 import { createService } from './app.ts';
 import { createCredentialReader } from './credentials.ts';
 import { createFileSelection } from './selection.ts';
@@ -34,6 +35,8 @@ const env = {
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
 };
 
+const host = createServiceHost({ env: process.env });
+
 const server = createServer(
   createService({
     token: TOKEN,
@@ -42,6 +45,7 @@ const server = createServer(
     env,
     readCredentialKey: createCredentialReader(env),
     selection: createFileSelection(process.env.OPENCHAMBER_SERVICE_DATA_DIR),
+    host,
     log: (message) => {
       process.stderr.write(`${message}\n`);
     },

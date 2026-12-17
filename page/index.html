@@ -26,10 +26,20 @@
       .llu-title,
       .llu-description,
       .llu-heading,
-      .llu-hint,
-      .llu-error,
-      .llu-notice {
+      .llu-hint {
         margin: 0;
+      }
+      .llu-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .llu-header-text {
+        min-width: 0;
+      }
+      .llu-header-actions {
+        flex: 0 0 auto;
       }
       .llu-title {
         font-size: 0.9375rem;
@@ -54,55 +64,21 @@
         flex-direction: column;
         gap: 6px;
       }
-      .llu-provider {
+      .llu-loading {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        width: 100%;
-        min-height: 40px;
-        padding: 8px 10px 8px 12px;
-        border: 1px solid var(--interactive-border, var(--oc-border, #d6ccc0));
-        border-radius: calc(8px * var(--oc-corners, 1));
-        background: var(--surface-elevated, var(--oc-elevated, transparent));
-        color: inherit;
-        font: inherit;
-        text-align: start;
-        cursor: pointer;
-        transition: background 120ms ease-out, border-color 120ms ease-out;
+        gap: 10px;
+        margin-top: 16px;
       }
-      .llu-provider:hover {
-        background-image: linear-gradient(var(--interactive-hover, var(--oc-hover, transparent)), var(--interactive-hover, var(--oc-hover, transparent)));
+      .llu-dashboard {
+        margin-top: 10px;
       }
-      .llu-provider[aria-pressed='true'] {
-        border-color: var(--primary, var(--oc-primary, currentColor));
-        background-image: linear-gradient(var(--interactive-selection, var(--oc-selection, transparent)), var(--interactive-selection, var(--oc-selection, transparent)));
+      .llu-selection-error,
+      .llu-load-error {
+        margin-top: 12px;
       }
-      .llu-provider:disabled {
-        cursor: default;
-        opacity: 0.7;
-      }
-      .llu-provider:focus-visible {
-        outline: none;
-        box-shadow: 0 0 0 2px var(--interactive-focus-ring, var(--oc-focus, currentColor));
-      }
-      .llu-provider-name {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: 0.8125rem;
-        font-weight: 500;
-      }
-      .llu-provider-mark {
-        flex: 0 0 auto;
-        width: 14px;
-        height: 14px;
-        color: var(--primary, var(--oc-primary, currentColor));
-        visibility: hidden;
-      }
-      .llu-provider[aria-pressed='true'] .llu-provider-mark {
-        visibility: visible;
+      .llu-notice {
+        margin-top: 16px;
       }
       .llu-unavailable {
         display: flex;
@@ -124,33 +100,14 @@
         flex: 0 0 auto;
         font-size: 0.75rem;
       }
-      .llu-hint,
-      .llu-notice {
+      .llu-hint {
         color: var(--surface-muted-foreground, var(--oc-muted, #5f524c));
         font-size: 0.8125rem;
       }
-      .llu-notice {
-        margin-top: 12px;
-      }
-      .llu-error {
-        margin-top: 12px;
-        color: var(--status-error, var(--oc-error, #c0392b));
-        font-size: 0.8125rem;
-      }
-      .llu-retry {
-        margin-top: 10px;
-        padding: 0;
-        border: none;
-        background: none;
-        color: var(--primary-text, var(--oc-primary-text, currentColor));
-        font: inherit;
-        font-size: 0.8125rem;
-        cursor: pointer;
-        text-decoration: underline;
-        text-underline-offset: 2px;
-      }
-      .llu-retry:hover {
-        text-decoration: none;
+      @media (max-width: 520px) {
+        .llu-page {
+          padding: 16px 16px 24px;
+        }
       }
     </style>
   </head>

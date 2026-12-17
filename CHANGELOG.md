@@ -6,6 +6,31 @@ version follows [Semantic Versioning](https://semver.org/) — minor for a featu
 patch for a fix. The bump and the entry land in the same commit as the change; see
 the Versioning section of `AGENTS.md`.
 
+## 0.6.0 — 2026-12-17
+
+### Added
+
+- **Spend/cap detail on the Usage page.** Budget-window rows now send the
+  host's native structured spend value, so the Usage page shows
+  `$spent of $limit` (formatted in your locale) with the progress bar and reset
+  time. Work Status rows keep the percentage and reset time.
+- **Picker page details and mobile support.** The extension page now works on
+  the phone, shows each proxy's management URL, key spend and tightest budget
+  badge, has a **Refresh** button, opens the selected proxy's dashboard via
+  OpenChamber's browser panel, reports selection through a host toast, and
+  stays in sync across open picker pages.
+- **Setup visibility.** When no usable LiteLLM proxy exists or OpenCode's
+  config cannot be read, Settings → Extensions shows a **Needs setup** note
+  until the service can read a usable proxy.
+
+### Changed
+
+- The picker page now uses OpenChamber's guest UI kit and actionable host-error
+  messages instead of hand-rolled controls and generic failures.
+- README, ADR-0005 and the glossary updated for structured spend values,
+  `planLabel` in the Work Status card header on OpenChamber 2.10.2+, and the
+  picker behavior (see ADR-0006).
+
 ## 0.5.0 — 2026-12-17
 
 ### Added

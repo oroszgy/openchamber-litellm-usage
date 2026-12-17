@@ -1,6 +1,8 @@
 # 5. Native Usage provider only
 
-- **Status**: Accepted — implemented
+- **Status**: Accepted — implemented; superseded in part by
+  [ADR-0006](0006-structured-spend-and-picker-integration.md) (structured spend
+  values, `planLabel` visibility and the picker page)
 - **Date**: 2026-12-17
 - **Supersedes**: the custom Work Status section, header picker, row metrics,
   spend/cap detail and "no reset dates" parts of

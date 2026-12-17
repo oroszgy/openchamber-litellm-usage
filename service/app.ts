@@ -14,6 +14,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
 import {
   readQuotaProviderRequest,
+  SERVICE_STATUS_MESSAGE_MAX,
   type QuotaProviderResult,
   type QuotaProviderUsageData,
 } from '@openchamber/sdk';
@@ -22,13 +23,22 @@ import { createDiscovery, type Discovery, type Target, type Unavailable } from '
 import { bucketRolling, localDate, offsetMinutes, shiftDate } from './dates.ts';
 import { readDailyActivity, readSpendLogs, type Budgets, type Rolling } from './litellm.ts';
 import { readLocalRolling } from './local-usage.ts';
-import { buildQuotaData, noTargetData, type QuotaUsage } from './quota.ts';
+import { buildQuotaData, noTargetData, usedPercent, type QuotaUsage } from './quota.ts';
 import type { SelectionStore } from './selection.ts';
 import { describeExclusion } from '../shared/exclusions.ts';
 import type {
+  PickerBudget,
+  PickerBudgetPeriod,
+  PickerProvider,
   PickerProvidersResponse,
+  PickerSelectionEvent,
   PickerSelectionResponse,
 } from '../shared/picker.ts';
+
+export type ServiceHost = {
+  emit(topic: string, data?: unknown): Promise<unknown>;
+  needsConfiguration(message: string | null): Promise<unknown>;
+};
 
 export type ServiceDeps = {
   token: string;
@@ -38,14 +48,20 @@ export type ServiceDeps = {
   selection: SelectionStore;
   now: () => Date;
   env: ConfigEnv & { timeZone?: string | undefined };
+  host?: ServiceHost | undefined;
   log?: ((message: string) => void) | undefined;
 };
 
 type Answer = { status: number; body: unknown };
 type Discover = (directory: string | null) => Promise<Discovery>;
 type LogExcluded = (unavailable: Unavailable[]) => void;
+type HostOps = {
+  emitSelection: (provider: string) => Promise<void>;
+  noteConfiguration: (message: string | null) => Promise<void>;
+};
 
 const ROLLING_UNAVAILABLE = 'Rolling spend is unavailable for this key.';
+const CONFIG_UNREADABLE = 'The OpenCode configuration could not be read.';
 const BODY_LIMIT = 64_000;
 
 const error = (status: number, code: string, message: string): Answer => ({
@@ -80,8 +96,33 @@ export function createService(deps: ServiceDeps): RequestListener {
     deps.log(`[litellm-usage] excluded LiteLLM candidates: ${summary}`);
   };
 
+  const host = deps.host;
+  let lastConfigurationNote: string | null | undefined;
+  const hostOps: HostOps = {
+    emitSelection: async (provider) => {
+      if (!host) return;
+      const event: PickerSelectionEvent = { selected: provider };
+      try {
+        await host.emit('selection', event);
+      } catch (cause) {
+        deps.log?.(`[litellm-usage] host selection event failed: ${errorMessage(cause)}`);
+      }
+    },
+    noteConfiguration: async (message) => {
+      if (!host) return;
+      const note = message === null ? null : clamp(message, SERVICE_STATUS_MESSAGE_MAX);
+      if (lastConfigurationNote === note) return;
+      lastConfigurationNote = note;
+      try {
+        await host.needsConfiguration(note);
+      } catch (cause) {
+        deps.log?.(`[litellm-usage] host configuration note failed: ${errorMessage(cause)}`);
+      }
+    },
+  };
+
   return (request, response) => {
-    void handle(deps, discover, logExcluded, request)
+    void handle(deps, discover, logExcluded, hostOps, request)
       .then((answer) => send(response, answer))
       .catch((cause: unknown) => {
         // Log locally; never hand the guest an internal message.
@@ -102,6 +143,7 @@ async function handle(
   deps: ServiceDeps,
   discover: Discover,
   logExcluded: LogExcluded,
+  hostOps: HostOps,
   request: IncomingMessage,
 ): Promise<Answer> {
   if (request.headers.authorization !== `Bearer ${deps.token}`) {
@@ -118,8 +160,10 @@ async function handle(
     }
 
     if (request.method === 'POST') {
-      if (url.pathname === '/quota') return await quota(deps, discover, logExcluded, request);
-      if (url.pathname === '/selection') return await selectProvider(deps, discover, logExcluded, request);
+      if (url.pathname === '/quota') return await quota(deps, discover, logExcluded, hostOps, request);
+      if (url.pathname === '/selection') {
+        return await selectProvider(deps, discover, logExcluded, hostOps, request);
+      }
       return error(404, 'not_found', 'Not found.');
     }
 
@@ -127,9 +171,10 @@ async function handle(
   } catch (cause) {
     if (cause instanceof ConfigReadError) {
       if (url.pathname === '/quota') {
-        return quotaFailure('The OpenCode configuration could not be read.');
+        await hostOps.noteConfiguration(CONFIG_UNREADABLE);
+        return quotaFailure(CONFIG_UNREADABLE);
       }
-      return error(500, 'config_read_error', 'The OpenCode configuration could not be read.');
+      return error(500, 'config_read_error', CONFIG_UNREADABLE);
     }
     throw cause;
   }
@@ -148,15 +193,11 @@ async function listPickerProviders(
   const body: PickerProvidersResponse = {
     selected: selected?.id ?? null,
     providers: [
-      ...discovery.confirmed.map((target) => ({
-        id: target.id,
-        name: target.name,
-        state: 'available' as const,
-      })),
-      ...discovery.unavailable.map((entry) => ({
+      ...discovery.confirmed.map(availableProvider),
+      ...discovery.unavailable.map((entry): PickerProvider => ({
         id: entry.id,
         name: entry.name,
-        state: 'unavailable' as const,
+        state: 'unavailable',
         code: entry.code,
       })),
     ],
@@ -164,10 +205,55 @@ async function listPickerProviders(
   return { status: 200, body };
 }
 
+function availableProvider(target: Target): PickerProvider {
+  const url = publicRoot(target.host);
+  const budgets = pickerBudgets(target.info.budgets);
+  return {
+    id: target.id,
+    name: target.name,
+    state: 'available',
+    ...(url !== undefined ? { url } : {}),
+    spend: target.info.spend,
+    ...(budgets !== undefined ? { budgets } : {}),
+  };
+}
+
+/** Management root without credentials, query, fragment or trailing slashes. */
+function publicRoot(host: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(host);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+  const path = url.pathname.replace(/\/+$/, '');
+  return path.length === 0 ? url.origin : `${url.origin}${path}`;
+}
+
+const BUDGET_PERIODS: readonly PickerBudgetPeriod[] = ['day', 'week', 'month', 'total'];
+
+function pickerBudgets(
+  budgets: Budgets | undefined,
+): Partial<Record<PickerBudgetPeriod, PickerBudget>> | undefined {
+  if (!budgets) return undefined;
+  const mapped: Partial<Record<PickerBudgetPeriod, PickerBudget>> = {};
+  for (const period of BUDGET_PERIODS) {
+    const budget = budgets[period];
+    if (!budget) continue;
+    mapped[period] = {
+      usedPercent: usedPercent(budget),
+      ...(budget.resetAt !== undefined ? { resetAt: budget.resetAt } : {}),
+    };
+  }
+  return Object.keys(mapped).length > 0 ? mapped : undefined;
+}
+
 async function selectProvider(
   deps: ServiceDeps,
   discover: Discover,
   logExcluded: LogExcluded,
+  hostOps: HostOps,
   request: IncomingMessage,
 ): Promise<Answer> {
   const raw = await readBody(request);
@@ -194,6 +280,8 @@ async function selectProvider(
   } catch {
     return error(500, 'selection_write_failed', 'The selection could not be saved.');
   }
+  await hostOps.emitSelection(provider);
+  await hostOps.noteConfiguration(null);
   const body: PickerSelectionResponse = { selected: provider };
   return { status: 200, body };
 }
@@ -202,6 +290,7 @@ async function quota(
   deps: ServiceDeps,
   discover: Discover,
   logExcluded: LogExcluded,
+  hostOps: HostOps,
   request: IncomingMessage,
 ): Promise<Answer> {
   const raw = await readBody(request);
@@ -216,11 +305,15 @@ async function quota(
   logExcluded(discovery.unavailable);
   const target = await effectiveSelection(deps.selection, discovery.confirmed);
   if (!target) {
-    return quotaResult(noTargetData(noTargetMessage(discovery.unavailable)));
+    const message = noTargetMessage(discovery.unavailable);
+    await hostOps.noteConfiguration(message);
+    return quotaResult(noTargetData(message));
   }
 
   const usage = await readUsage(deps, target);
-  return quotaResult(buildQuotaData(target.name, usage));
+  const data = buildQuotaData(target.name, usage);
+  await hostOps.noteConfiguration(null);
+  return quotaResult(data);
 }
 
 /** The target is confirmed; read its rolling spend and key windows. */
@@ -310,4 +403,12 @@ async function readBody(request: IncomingMessage): Promise<string | null> {
 function send(response: ServerResponse, answer: Answer): void {
   response.writeHead(answer.status, { 'content-type': 'application/json' });
   response.end(JSON.stringify(answer.body));
+}
+
+function errorMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function clamp(value: string, max: number): string {
+  return value.length <= max ? value : value.slice(0, max);
 }

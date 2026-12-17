@@ -112,7 +112,8 @@ _Avoid_: Quota provider, status section
 **Usage card**:
 The provider entry the host draws for the extension in the native Usage
 section, named from the manifest (`LiteLLM Usage`). Its name and icon are
-static; `planLabel` carries the selected proxy's name to the Usage page header.
+static; `planLabel` carries the selected proxy's name to the Usage page header
+and, on OpenChamber 2.10.2+, the Work Status card header.
 _Avoid_: Usage section, panel
 
 **Selected proxy**:

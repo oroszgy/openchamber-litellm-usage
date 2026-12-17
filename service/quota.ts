@@ -95,9 +95,12 @@ export function usedPercent(budget: Budget): number {
 }
 
 function budgetWindow(budget: Budget): QuotaProviderWindow {
+  const spent = Number.isFinite(budget.spend) && budget.spend > 0 ? budget.spend : 0;
+  const limit = Number.isFinite(budget.cap) && budget.cap > 0 ? budget.cap : null;
   return {
     usedPercent: usedPercent(budget),
     ...(budget.resetAt !== undefined ? { resetAt: budget.resetAt } : {}),
+    value: { kind: 'spend', spent, limit },
   };
 }
 

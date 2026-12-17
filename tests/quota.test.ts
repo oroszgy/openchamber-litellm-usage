@@ -44,9 +44,16 @@ test('budget windows win over rolling and carry resetAt when present', () => {
     },
   });
   expect(data.usage?.windows).toEqual({
-    Today: { usedPercent: 84, resetAt: 1790000000000 },
+    Today: {
+      usedPercent: 84,
+      resetAt: 1790000000000,
+      value: { kind: 'spend', spent: 8.4, limit: 10 },
+    },
     'Last 7 days': { usedPercent: null, valueLabel: '$18.00' },
-    'Last 30 days': { usedPercent: 21 },
+    'Last 30 days': {
+      usedPercent: 21,
+      value: { kind: 'spend', spent: 21, limit: 100 },
+    },
   });
 });
 
@@ -55,7 +62,20 @@ test('a lifetime cap appends a Total window', () => {
     rolling: { day: 0, week: 0, month: 0 },
     budgets: { total: { cap: 100, spend: 42 } },
   });
-  expect(data.usage?.windows.Total).toEqual({ usedPercent: 42 });
+  expect(data.usage?.windows.Total).toEqual({
+    usedPercent: 42,
+    value: { kind: 'spend', spent: 42, limit: 100 },
+  });
+});
+
+test('a zero cap has a null limit and negative spend clamps to zero', () => {
+  const data = buildQuotaData('LiteLLM', {
+    budgets: { day: { cap: 0, spend: -5 } },
+  });
+  expect(data.usage?.windows.Today).toEqual({
+    usedPercent: 0,
+    value: { kind: 'spend', spent: 0, limit: null },
+  });
 });
 
 test('no rolling and no budgets falls back to local rolling rows plus key spend', () => {

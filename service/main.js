@@ -79,8 +79,66 @@ var GUEST_SESSION_EVENT_TYPES = [
 var SESSION_EVENTS_IDLE_MS = 10 * 60000;
 var EVENT_TYPES = new Set(GUEST_SESSION_EVENT_TYPES);
 // node_modules/@openchamber/sdk/dist/service-host.js
+var SERVICE_HOST_PATH = "/service/call";
+var OPENCHAMBER_HOST_CALLBACK_URL_ENV = "OPENCHAMBER_HOST_CALLBACK_URL";
+var SERVICE_STATUS_MESSAGE_MAX = 200;
+var SERVICE_HOST_TIMEOUT_MS = 30000;
 var SERVICE_SCHEDULE_IDLE_MS = 10 * 60000;
 var MENTIONS_IDLE_MS = 10 * 60000;
+class ServiceHostError extends Error {
+  code;
+  status;
+  constructor(message, code, status) {
+    super(message);
+    this.name = "ServiceHostError";
+    this.code = code;
+    this.status = status;
+  }
+}
+var createServiceHost = ({ env }) => {
+  const call = async (method, input) => {
+    const base = env[OPENCHAMBER_HOST_CALLBACK_URL_ENV];
+    const token = env.OPENCHAMBER_SERVICE_TOKEN;
+    if (!base || !token)
+      throw new ServiceHostError("This service was not started by OpenChamber.", "HOST_UNAVAILABLE", 0);
+    let response;
+    try {
+      response = await fetch(`${base.replace(/\/+$/, "")}${SERVICE_HOST_PATH}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ method, input }),
+        signal: AbortSignal.timeout(SERVICE_HOST_TIMEOUT_MS)
+      });
+    } catch {
+      throw new ServiceHostError("OpenChamber did not answer.", "HOST_UNAVAILABLE", 0);
+    }
+    const body = await response.json().catch(() => null);
+    if (response.ok && body?.result !== undefined)
+      return body.result;
+    throw new ServiceHostError(body?.error?.message ?? `OpenChamber answered HTTP ${response.status}.`, body?.error?.code ?? "HOST_UNAVAILABLE", response.status);
+  };
+  return {
+    sessions: {
+      start: (input) => call("sessions.start", input),
+      send: (sessionId, prompt) => call("sessions.send", { sessionId, prompt }),
+      retry: (sessionId) => call("sessions.retry", { sessionId }),
+      status: (sessionId) => call("sessions.status", { sessionId }),
+      lastReply: (sessionId) => call("sessions.lastReply", { sessionId }),
+      stop: (sessionId) => call("sessions.stop", { sessionId }),
+      answerPermission: (sessionId, requestId, answer) => call("sessions.answerPermission", { sessionId, requestId, ...answer }),
+      answerForm: (sessionId, formId, values, message) => call("sessions.answerForm", { sessionId, formId, values, ...message === undefined ? {} : { message } })
+    },
+    setInstructions: (directory, text) => call("instructions.set", { directory, text }),
+    emit: (topic, data) => call("panels.emit", { topic, data }),
+    readSettings: () => call("settings.read", {}).then(({ settings }) => settings),
+    needsConfiguration: (message) => call("status.set", { needsConfiguration: message }),
+    setMark: (target, mark) => call("marks.set", { target, mark }),
+    providerAccounts: {
+      list: () => call("providerAccounts.list", {}).then(({ providers }) => providers),
+      activate: (input) => call("providerAccounts.activate", input)
+    }
+  };
+};
 // node_modules/@openchamber/sdk/dist/file-editor.js
 var patternExpressions = new Map;
 // node_modules/@openchamber/sdk/dist/contract.js
@@ -810,9 +868,12 @@ function usedPercent(budget) {
   return Math.round(Math.min(100, Math.max(0, budget.spend / budget.cap * 100)));
 }
 function budgetWindow2(budget) {
+  const spent = Number.isFinite(budget.spend) && budget.spend > 0 ? budget.spend : 0;
+  const limit = Number.isFinite(budget.cap) && budget.cap > 0 ? budget.cap : null;
   return {
     usedPercent: usedPercent(budget),
-    ...budget.resetAt !== undefined ? { resetAt: budget.resetAt } : {}
+    ...budget.resetAt !== undefined ? { resetAt: budget.resetAt } : {},
+    value: { kind: "spend", spent, limit }
   };
 }
 function clamp(value, max) {
@@ -834,6 +895,7 @@ function describeExclusion(code) {
 
 // service/app.ts
 var ROLLING_UNAVAILABLE = "Rolling spend is unavailable for this key.";
+var CONFIG_UNREADABLE = "The OpenCode configuration could not be read.";
 var BODY_LIMIT = 64000;
 var error = (status, code, message) => ({
   status,
@@ -865,8 +927,35 @@ function createService(deps) {
     lastLoggedExclusions = summary;
     deps.log(`[litellm-usage] excluded LiteLLM candidates: ${summary}`);
   };
+  const host = deps.host;
+  let lastConfigurationNote;
+  const hostOps = {
+    emitSelection: async (provider) => {
+      if (!host)
+        return;
+      const event = { selected: provider };
+      try {
+        await host.emit("selection", event);
+      } catch (cause) {
+        deps.log?.(`[litellm-usage] host selection event failed: ${errorMessage(cause)}`);
+      }
+    },
+    noteConfiguration: async (message) => {
+      if (!host)
+        return;
+      const note = message === null ? null : clamp2(message, SERVICE_STATUS_MESSAGE_MAX);
+      if (lastConfigurationNote === note)
+        return;
+      lastConfigurationNote = note;
+      try {
+        await host.needsConfiguration(note);
+      } catch (cause) {
+        deps.log?.(`[litellm-usage] host configuration note failed: ${errorMessage(cause)}`);
+      }
+    }
+  };
   return (request, response) => {
-    handle(deps, discover, logExcluded, request).then((answer) => send(response, answer)).catch((cause) => {
+    handle(deps, discover, logExcluded, hostOps, request).then((answer) => send(response, answer)).catch((cause) => {
       deps.log?.(`[litellm-usage] unhandled service error: ${cause instanceof Error ? cause.message : String(cause)}`);
       const path = new URL(request.url ?? "/", "http://localhost").pathname;
       if (path === "/quota") {
@@ -877,7 +966,7 @@ function createService(deps) {
     });
   };
 }
-async function handle(deps, discover, logExcluded, request) {
+async function handle(deps, discover, logExcluded, hostOps, request) {
   if (request.headers.authorization !== `Bearer ${deps.token}`) {
     return error(401, "unauthorized", "Missing or invalid bearer token.");
   }
@@ -892,18 +981,20 @@ async function handle(deps, discover, logExcluded, request) {
     }
     if (request.method === "POST") {
       if (url.pathname === "/quota")
-        return await quota(deps, discover, logExcluded, request);
-      if (url.pathname === "/selection")
-        return await selectProvider(deps, discover, logExcluded, request);
+        return await quota(deps, discover, logExcluded, hostOps, request);
+      if (url.pathname === "/selection") {
+        return await selectProvider(deps, discover, logExcluded, hostOps, request);
+      }
       return error(404, "not_found", "Not found.");
     }
     return error(404, "not_found", "Not found.");
   } catch (cause) {
     if (cause instanceof ConfigReadError) {
       if (url.pathname === "/quota") {
-        return quotaFailure("The OpenCode configuration could not be read.");
+        await hostOps.noteConfiguration(CONFIG_UNREADABLE);
+        return quotaFailure(CONFIG_UNREADABLE);
       }
-      return error(500, "config_read_error", "The OpenCode configuration could not be read.");
+      return error(500, "config_read_error", CONFIG_UNREADABLE);
     }
     throw cause;
   }
@@ -915,11 +1006,7 @@ async function listPickerProviders(deps, discover, logExcluded) {
   const body = {
     selected: selected?.id ?? null,
     providers: [
-      ...discovery.confirmed.map((target) => ({
-        id: target.id,
-        name: target.name,
-        state: "available"
-      })),
+      ...discovery.confirmed.map(availableProvider),
       ...discovery.unavailable.map((entry) => ({
         id: entry.id,
         name: entry.name,
@@ -930,7 +1017,47 @@ async function listPickerProviders(deps, discover, logExcluded) {
   };
   return { status: 200, body };
 }
-async function selectProvider(deps, discover, logExcluded, request) {
+function availableProvider(target) {
+  const url = publicRoot(target.host);
+  const budgets = pickerBudgets(target.info.budgets);
+  return {
+    id: target.id,
+    name: target.name,
+    state: "available",
+    ...url !== undefined ? { url } : {},
+    spend: target.info.spend,
+    ...budgets !== undefined ? { budgets } : {}
+  };
+}
+function publicRoot(host) {
+  let url;
+  try {
+    url = new URL(host);
+  } catch {
+    return;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:")
+    return;
+  const path = url.pathname.replace(/\/+$/, "");
+  return path.length === 0 ? url.origin : `${url.origin}${path}`;
+}
+var BUDGET_PERIODS = ["day", "week", "month", "total"];
+function pickerBudgets(budgets) {
+  if (!budgets)
+    return;
+  const mapped = {};
+  for (const period of BUDGET_PERIODS) {
+    const budget = budgets[period];
+    if (!budget)
+      continue;
+    mapped[period] = {
+      usedPercent: usedPercent(budget),
+      ...budget.resetAt !== undefined ? { resetAt: budget.resetAt } : {}
+    };
+  }
+  return Object.keys(mapped).length > 0 ? mapped : undefined;
+}
+async function selectProvider(deps, discover, logExcluded, hostOps, request) {
   const raw = await readBody(request);
   if (raw === null)
     return error(400, "bad_request", "Invalid selection.");
@@ -953,10 +1080,12 @@ async function selectProvider(deps, discover, logExcluded, request) {
   } catch {
     return error(500, "selection_write_failed", "The selection could not be saved.");
   }
+  await hostOps.emitSelection(provider);
+  await hostOps.noteConfiguration(null);
   const body = { selected: provider };
   return { status: 200, body };
 }
-async function quota(deps, discover, logExcluded, request) {
+async function quota(deps, discover, logExcluded, hostOps, request) {
   const raw = await readBody(request);
   if (raw === null)
     return error(400, "bad_request", "Invalid quota request.");
@@ -970,10 +1099,14 @@ async function quota(deps, discover, logExcluded, request) {
   logExcluded(discovery.unavailable);
   const target = await effectiveSelection(deps.selection, discovery.confirmed);
   if (!target) {
-    return quotaResult(noTargetData(noTargetMessage(discovery.unavailable)));
+    const message = noTargetMessage(discovery.unavailable);
+    await hostOps.noteConfiguration(message);
+    return quotaResult(noTargetData(message));
   }
   const usage = await readUsage(deps, target);
-  return quotaResult(buildQuotaData(target.name, usage));
+  const data = buildQuotaData(target.name, usage);
+  await hostOps.noteConfiguration(null);
+  return quotaResult(data);
 }
 async function readUsage(deps, target) {
   const now = deps.now();
@@ -1043,6 +1176,12 @@ async function readBody(request) {
 function send(response, answer) {
   response.writeHead(answer.status, { "content-type": "application/json" });
   response.end(JSON.stringify(answer.body));
+}
+function errorMessage(cause) {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+function clamp2(value, max) {
+  return value.length <= max ? value : value.slice(0, max);
 }
 
 // service/credentials.ts
@@ -1145,6 +1284,7 @@ var env = {
   vars: process.env,
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
 };
+var host = createServiceHost({ env: process.env });
 var server = createServer(createService({
   token: TOKEN,
   fetch,
@@ -1152,6 +1292,7 @@ var server = createServer(createService({
   env,
   readCredentialKey: createCredentialReader(env),
   selection: createFileSelection(process.env.OPENCHAMBER_SERVICE_DATA_DIR),
+  host,
   log: (message) => {
     process.stderr.write(`${message}
 `);

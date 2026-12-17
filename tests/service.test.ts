@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createService, type ServiceDeps } from '../service/app';
+import { createService, type ServiceDeps, type ServiceHost } from '../service/app';
 import { createMemorySelection, type SelectionStore } from '../service/selection';
 
 const TOKEN = 'test-token';
@@ -58,7 +58,7 @@ async function fakeLitellm(seed?: {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (url.pathname === '/key/info') return send({ key: 'sk-test', info });
+    if (url.pathname.endsWith('/key/info')) return send({ key: 'sk-test', info });
     if (url.pathname === '/user/daily/activity') {
       if (activityPage) return send(activityPage(Number(url.searchParams.get('page') ?? '1')), activityStatus);
       return send(activity, activityStatus);
@@ -109,6 +109,7 @@ async function service(
     env?: Partial<ServiceDeps['env']>;
     selection?: SelectionStore;
     readCredentialKey?: (providerId: string) => Promise<string | null>;
+    host?: ServiceHost;
   } = {},
 ): Promise<Harness> {
   const reads: string[] = [];
@@ -128,6 +129,7 @@ async function service(
     },
     readCredentialKey: options.readCredentialKey,
     selection,
+    host: options.host,
     log: (message) => {
       logs.push(message);
     },
@@ -140,6 +142,31 @@ async function service(
   const url = await listen(server);
   cleaners.push(() => new Promise((resolve) => server.close(() => resolve())));
   return { url, reads, fake, selection, logs };
+}
+
+type HostRecord = {
+  host: ServiceHost;
+  emitted: Array<{ topic: string; data?: unknown }>;
+  notes: Array<string | null>;
+};
+
+function fakeHost(options: { fail?: boolean } = {}): HostRecord {
+  const emitted: Array<{ topic: string; data?: unknown }> = [];
+  const notes: Array<string | null> = [];
+  const fail = options.fail === true;
+  const host: ServiceHost = {
+    emit: async (topic, data) => {
+      emitted.push({ topic, ...(data === undefined ? {} : { data }) });
+      if (fail) throw new Error('host emit failed');
+      return { delivered: true };
+    },
+    needsConfiguration: async (message) => {
+      notes.push(message);
+      if (fail) throw new Error('host note failed');
+      return { saved: true };
+    },
+  };
+  return { host, emitted, notes };
 }
 
 function config(entries: Record<string, unknown>, disabled?: string[]): string {
@@ -193,7 +220,12 @@ type QuotaData = {
   usage: null | {
     windows: Record<
       string,
-      { usedPercent: number | null; valueLabel?: string | null; resetAt?: number | null }
+      {
+        usedPercent: number | null;
+        valueLabel?: string | null;
+        resetAt?: number | null;
+        value?: { kind: 'spend'; spent: number; limit: number | null };
+      }
     >;
   };
 };
@@ -256,7 +288,7 @@ test('quota returns rolling rows as native Usage windows with a planLabel', asyn
   expect(fake.calls.filter((call) => call === '/key/info')).toHaveLength(1);
 });
 
-test('quota budget windows render used percent and reset time, without spend/cap detail', async () => {
+test('quota budget windows render used percent, reset time and structured spend values', async () => {
   const fake = await fakeLitellm({
     info: {
       spend: 0,
@@ -286,16 +318,20 @@ test('quota budget windows render used percent and reset time, without spend/cap
   expect(windows['Today']).toEqual({
     usedPercent: 0,
     resetAt: Date.parse('2026-10-10T00:00:00+00:00'),
+    value: { kind: 'spend', spent: 0, limit: 10 },
   });
   // rolling spend shows through when no budget covers the week? 7d covers it,
   // so the budget wins there.
   expect(windows['Last 7 days']).toEqual({
     usedPercent: 25,
     resetAt: Date.parse('2026-10-12T00:00:00+00:00'),
+    value: { kind: 'spend', spent: 25, limit: 100 },
   });
-  expect(windows['Last 30 days']).toEqual({ usedPercent: 80 });
+  expect(windows['Last 30 days']).toEqual({
+    usedPercent: 80,
+    value: { kind: 'spend', spent: 80, limit: 100 },
+  });
   expect(windows['Today']).toBeDefined();
-  expect(JSON.stringify(windows)).not.toContain('of $');
 });
 
 test('a rolling row stays as formatted spend where no budget window matches', async () => {
@@ -312,7 +348,11 @@ test('a rolling row stays as formatted spend where no budget window matches', as
 
   const body = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
   expect(body.data.usage!.windows).toEqual({
-    Today: { usedPercent: 84, resetAt: Date.parse('2026-10-10T00:00:00Z') },
+    Today: {
+      usedPercent: 84,
+      resetAt: Date.parse('2026-10-10T00:00:00Z'),
+      value: { kind: 'spend', spent: 8.4, limit: 10 },
+    },
     'Last 7 days': { usedPercent: null, valueLabel: '$2.00' },
     'Last 30 days': { usedPercent: null, valueLabel: '$2.00' },
   });
@@ -326,7 +366,10 @@ test('a lifetime max_budget becomes a Total percentage row', async () => {
   const h = await service(fake, { [CONFIG]: v1Config(fake.url) });
 
   const body = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
-  expect(body.data.usage!.windows.Total).toEqual({ usedPercent: 42 });
+  expect(body.data.usage!.windows.Total).toEqual({
+    usedPercent: 42,
+    value: { kind: 'spend', spent: 42, limit: 100 },
+  });
 });
 
 test('activity paging sums a day split across pages', async () => {
@@ -464,6 +507,188 @@ test('the picker lists available and unavailable providers and stores a selectio
   });
   expect(bad.status).toBe(400);
   expect(((await bad.json()) as { error: { code: string } }).error.code).toBe('unknown_provider');
+});
+
+test('the picker provider entry carries a sanitized url, spend and normalized budgets only', async () => {
+  const fake = await fakeLitellm({
+    info: {
+      spend: 5.5,
+      user_id: 'u1',
+      max_budget: 10,
+      budget_duration: '24h',
+      budget_reset_at: '2026-10-10T00:00:00+00:00',
+      budget_limits: [
+        { budget_duration: '7d', max_budget: 100, reset_at: '2026-10-12T00:00:00+00:00' },
+        { budget_duration: '30d', max_budget: 50, reset_at: 'not-a-date' },
+      ],
+      budget_limits_usage: {
+        '7d': { current_spend: 25 },
+        '30d': { current_spend: 10 },
+      },
+    },
+    activity: { results: [] },
+  });
+  const base = `${fake.url}/team///v1/`;
+  const withCredentials = `http://user:pass@${base.slice('http://'.length)}`;
+  const h = await service(fake, {
+    [CONFIG]: v2Config({
+      litellm: { name: 'LiteLLM DEV', baseURL: withCredentials, apiKey: 'sk-test' },
+    }),
+  });
+
+  const res = await fetch(`${h.url}/providers`, { headers: auth() });
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    selected: string | null;
+    providers: Array<Record<string, unknown>>;
+  };
+  expect(body.providers).toEqual([
+    {
+      id: 'litellm',
+      name: 'LiteLLM DEV',
+      state: 'available',
+      url: `${fake.url}/team`,
+      spend: 5.5,
+      budgets: {
+        day: { usedPercent: 55, resetAt: Date.parse('2026-10-10T00:00:00+00:00') },
+        week: { usedPercent: 25, resetAt: Date.parse('2026-10-12T00:00:00+00:00') },
+        month: { usedPercent: 20 },
+      },
+    },
+  ]);
+  const entry = body.providers[0]!;
+  expect(Object.keys(entry.budgets as Record<string, unknown>).sort()).toEqual([
+    'day',
+    'month',
+    'week',
+  ]);
+  const budgetsJson = JSON.stringify(entry.budgets);
+  expect(budgetsJson).not.toContain('cap');
+  expect(budgetsJson).not.toContain('max_budget');
+  expect(JSON.stringify(body)).not.toContain('sk-test');
+  expect(JSON.stringify(body)).not.toContain('user:pass');
+});
+
+test('a successful selection emits the selection event and clears the configuration note', async () => {
+  const fake = await fakeLitellm();
+  const host = fakeHost();
+  const h = await service(fake, { [CONFIG]: v1Config(fake.url) }, { host: host.host });
+
+  const res = await fetch(`${h.url}/selection`, {
+    method: 'POST',
+    headers: { ...auth(), 'content-type': 'application/json' },
+    body: JSON.stringify({ provider: 'litellm' }),
+  });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ selected: 'litellm' });
+  expect(host.emitted).toEqual([{ topic: 'selection', data: { selected: 'litellm' } }]);
+  expect(host.notes).toEqual([null]);
+});
+
+test('quota sets a no-target or config-read note and clears it on success', async () => {
+  const fake = await fakeLitellm({
+    info: { spend: 1, user_id: 'u1' },
+    activity: { results: [] },
+  });
+
+  const missingHost = fakeHost();
+  const missing = await service(fake, {}, { host: missingHost.host });
+  const missingBody = (await (await postQuota(missing.url)).json()) as {
+    ok: true;
+    data: QuotaData;
+  };
+  expect(missingBody.data.ok).toBe(false);
+  expect(missingBody.data.error).toContain('No LiteLLM provider found');
+  expect(missingHost.notes).toHaveLength(1);
+  expect(missingHost.notes[0]).toContain('No LiteLLM provider found');
+  await postQuota(missing.url);
+  expect(missingHost.notes).toHaveLength(1);
+
+  const usableHost = fakeHost();
+  const usable = await service(fake, { [CONFIG]: v1Config(fake.url) }, { host: usableHost.host });
+  const usableBody = (await (await postQuota(usable.url)).json()) as {
+    ok: true;
+    data: QuotaData;
+  };
+  expect(usableBody.data.ok).toBe(true);
+  expect(usableHost.notes).toEqual([null]);
+
+  const brokenHost = fakeHost();
+  const broken = await service(fake, { [CONFIG]: '{ not json' }, { host: brokenHost.host });
+  const brokenBody = (await (await postQuota(broken.url)).json()) as {
+    ok: false;
+    error: { message: string };
+  };
+  expect(brokenBody.error.message).toBe('The OpenCode configuration could not be read.');
+  expect(brokenHost.notes).toEqual(['The OpenCode configuration could not be read.']);
+});
+
+test('a long no-target host note is clamped to the host message limit', async () => {
+  const fake = await fakeLitellm();
+  const host = fakeHost();
+  const entries: Record<string, { name: string; baseURL: string }> = {};
+  const ids: string[] = [];
+  for (let index = 0; index < 20; index += 1) {
+    const id = `p${index}`;
+    ids.push(id);
+    entries[id] = {
+      name: `Provider ${index} ${'x'.repeat(30)}`,
+      baseURL: `http://127.0.0.1:9/${index}/v1`,
+    };
+  }
+  const h = await service(fake, { [CONFIG]: v2Config(entries, ids) }, { host: host.host });
+
+  const body = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
+  expect(body.data.ok).toBe(false);
+  expect(body.data.error!.length).toBeLessThanOrEqual(2000);
+  expect(host.notes).toHaveLength(1);
+  expect(host.notes[0]!.length).toBe(200);
+  expect(host.notes[0]!.startsWith('No usable LiteLLM proxy found.')).toBe(true);
+});
+
+test('host failures are logged and never alter HTTP responses', async () => {
+  const fake = await fakeLitellm({
+    info: { spend: 1, user_id: 'u1' },
+    activity: { results: [] },
+  });
+
+  const host = fakeHost({ fail: true });
+  const h = await service(fake, { [CONFIG]: v1Config(fake.url) }, { host: host.host });
+
+  const quotaRes = await postQuota(h.url);
+  expect(quotaRes.status).toBe(200);
+  const quotaBody = (await quotaRes.json()) as { ok: true; data: QuotaData };
+  expect(quotaBody.data.ok).toBe(true);
+
+  const selectRes = await fetch(`${h.url}/selection`, {
+    method: 'POST',
+    headers: { ...auth(), 'content-type': 'application/json' },
+    body: JSON.stringify({ provider: 'litellm' }),
+  });
+  expect(selectRes.status).toBe(200);
+  expect(await selectRes.json()).toEqual({ selected: 'litellm' });
+  expect(host.emitted).toHaveLength(1);
+  expect(host.notes).toEqual([null]);
+  expect(h.logs.some((line) => line.includes('host configuration note failed'))).toBe(true);
+  expect(h.logs.some((line) => line.includes('host selection event failed'))).toBe(true);
+
+  const noTargetHost = fakeHost({ fail: true });
+  const noTarget = await service(fake, {}, { host: noTargetHost.host });
+  const noTargetRes = await postQuota(noTarget.url);
+  expect(noTargetRes.status).toBe(200);
+  const noTargetBody = (await noTargetRes.json()) as { ok: true; data: QuotaData };
+  expect(noTargetBody.data.ok).toBe(false);
+  expect(noTargetBody.data.error).toContain('No LiteLLM provider found');
+  expect(noTargetHost.notes).toHaveLength(1);
+  expect(noTarget.logs.some((line) => line.includes('host configuration note failed'))).toBe(true);
+
+  const configHost = fakeHost({ fail: true });
+  const broken = await service(fake, { [CONFIG]: '{ not json' }, { host: configHost.host });
+  const brokenRes = await postQuota(broken.url);
+  expect(brokenRes.status).toBe(200);
+  const brokenBody = (await brokenRes.json()) as { ok: false; error: { message: string } };
+  expect(brokenBody.error.message).toBe('The OpenCode configuration could not be read.');
+  expect(configHost.notes).toEqual(['The OpenCode configuration could not be read.']);
 });
 
 test('a stored selection that is no longer confirmed falls back to the default usable provider', async () => {
