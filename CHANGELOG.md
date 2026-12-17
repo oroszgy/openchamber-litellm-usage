@@ -6,6 +6,14 @@ version follows [Semantic Versioning](https://semver.org/) — minor for a featu
 patch for a fix. The bump and the entry land in the same commit as the change; see
 the Versioning section of `AGENTS.md`.
 
+## 0.6.1 — 2026-12-17
+
+### Changed
+
+- The native Usage card is now named **LiteLLM** instead of **LiteLLM Usage**,
+  so the word “Usage” is not repeated inside the Usage section. The extension
+  page and the extension itself keep the **LiteLLM Usage** name.
+
 ## 0.6.0 — 2026-12-17
 
 ### Added

@@ -2,8 +2,8 @@
 
 ## What this repo is
 
-`openchamber-litellm-usage` — an OpenChamber extension that adds a **LiteLLM
-Usage** card to OpenChamber's **native Usage section** through the host's Usage
+`openchamber-litellm-usage` — an OpenChamber extension that adds a **LiteLLM**
+card to OpenChamber's **native Usage section** through the host's Usage
 provider role (`contributes.service.provides: ["quota"]` + `contributes.quota`,
 service route `POST /quota`), plus a **LiteLLM Usage** extension page (sidebar →
 Extension pages) for choosing which LiteLLM proxy is shown. It has no rail

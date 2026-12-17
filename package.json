@@ -1,6 +1,6 @@
 {
   "name": "litellm-usage",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": false,
   "description": "OpenChamber extension adding a self-hosted LiteLLM proxy's spend to the native Usage section.",
   "license": "MIT",
@@ -48,7 +48,7 @@
     "contributes": {
       "panel": {
         "id": "litellm-usage",
-        "name": "LiteLLM Usage",
+        "name": "LiteLLM",
         "icon": "icon.svg"
       },
       "service": {

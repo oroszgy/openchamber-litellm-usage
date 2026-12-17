@@ -9,7 +9,7 @@ LiteLLM proxy is shown.
 
 ## Features
 
-- **Native figures** — a **LiteLLM Usage** provider card in OpenChamber's Usage
+- **Native figures** — a **LiteLLM** provider card in OpenChamber's Usage
   section, with the host's own rows, typography, spacing, indentation, status
   colours, reset text and 50% / 80% tones.
 - **Rolling spend** — today, the last 7 days and the last 30 days, each totalled
@@ -56,7 +56,7 @@ repository's URL into **Folder, ZIP, or URL**, and choose **Add**:
 https://github.com/oroszgy/openchamber-litellm-usage
 ```
 
-Approve the extension and **allow its local service**. A **LiteLLM Usage** card
+Approve the extension and **allow its local service**. A **LiteLLM** card
 then joins the native **Usage** section (make sure that section is enabled and
 expanded in Work Status), and **LiteLLM Usage** appears under **Extension
 pages** (on the phone, in the sessions list’s **More** menu). Installed from a
@@ -164,7 +164,7 @@ gets the Usage card working with no new input.
 - **User-level config only.** Quota fetches carry no project directory, so
   project-local `opencode.json` providers are not read.
 - **Work Status row names stay generic.** The native card is always named
-  `LiteLLM Usage`; the active proxy appears as the card's `planLabel` on the
+  `LiteLLM`; the active proxy appears as the card's `planLabel` on the
   Usage page and, on OpenChamber 2.10.2+, in the Work Status card header, and
   on the picker page — never in individual row labels.
 - **Read on demand.** The host refreshes the card on its own Usage refresh
