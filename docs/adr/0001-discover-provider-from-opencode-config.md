@@ -3,7 +3,9 @@
 - **Status**: Accepted — implemented. The recognition rule, source list and
   precedence below are corrected by
   [ADR-0003](0003-probe-gated-discovery.md); the selector surface is settled by
-  [ADR-0004](0004-narrow-to-one-key-and-key-budget-windows.md).
+  [ADR-0004](0004-narrow-to-one-key-and-key-budget-windows.md) and replaced by
+  [ADR-0005](0005-native-usage-provider.md) (a picker extension page, no header
+  select).
 - **Date**: 2026-10-09
 - **Ticket**: [#2](https://github.com/oroszgy/openchamber-litellm-usage/issues/2)
 - **Map**: [#1](https://github.com/oroszgy/openchamber-litellm-usage/issues/1)

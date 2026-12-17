@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LiteLLM Usage</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+      }
+      body {
+        background: var(--surface-background, var(--oc-bg, transparent));
+        color: var(--surface-foreground, var(--oc-fg, inherit));
+        font-family: inherit;
+        font-size: 0.875rem;
+        line-height: 1.45;
+      }
+      #root {
+        padding: 0;
+      }
+      .llu-page {
+        max-width: 560px;
+        padding: 20px 24px 28px;
+      }
+      .llu-title,
+      .llu-description,
+      .llu-heading,
+      .llu-hint,
+      .llu-error,
+      .llu-notice {
+        margin: 0;
+      }
+      .llu-title {
+        font-size: 0.9375rem;
+        font-weight: 600;
+      }
+      .llu-description {
+        margin-top: 4px;
+        color: var(--surface-muted-foreground, var(--oc-muted, #5f524c));
+        font-size: 0.8125rem;
+      }
+      .llu-heading {
+        margin-top: 20px;
+        margin-bottom: 6px;
+        color: var(--surface-muted-foreground, var(--oc-muted, #5f524c));
+        font-size: 0.75rem;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+      }
+      .llu-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .llu-provider {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        width: 100%;
+        min-height: 40px;
+        padding: 8px 10px 8px 12px;
+        border: 1px solid var(--interactive-border, var(--oc-border, #d6ccc0));
+        border-radius: calc(8px * var(--oc-corners, 1));
+        background: var(--surface-elevated, var(--oc-elevated, transparent));
+        color: inherit;
+        font: inherit;
+        text-align: start;
+        cursor: pointer;
+        transition: background 120ms ease-out, border-color 120ms ease-out;
+      }
+      .llu-provider:hover {
+        background-image: linear-gradient(var(--interactive-hover, var(--oc-hover, transparent)), var(--interactive-hover, var(--oc-hover, transparent)));
+      }
+      .llu-provider[aria-pressed='true'] {
+        border-color: var(--primary, var(--oc-primary, currentColor));
+        background-image: linear-gradient(var(--interactive-selection, var(--oc-selection, transparent)), var(--interactive-selection, var(--oc-selection, transparent)));
+      }
+      .llu-provider:disabled {
+        cursor: default;
+        opacity: 0.7;
+      }
+      .llu-provider:focus-visible {
+        outline: none;
+        box-shadow: 0 0 0 2px var(--interactive-focus-ring, var(--oc-focus, currentColor));
+      }
+      .llu-provider-name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 0.8125rem;
+        font-weight: 500;
+      }
+      .llu-provider-mark {
+        flex: 0 0 auto;
+        width: 14px;
+        height: 14px;
+        color: var(--primary, var(--oc-primary, currentColor));
+        visibility: hidden;
+      }
+      .llu-provider[aria-pressed='true'] .llu-provider-mark {
+        visibility: visible;
+      }
+      .llu-unavailable {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 6px 12px;
+        color: var(--surface-muted-foreground, var(--oc-muted, #5f524c));
+        opacity: 0.65;
+      }
+      .llu-unavailable-name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 0.8125rem;
+      }
+      .llu-unavailable-reason {
+        flex: 0 0 auto;
+        font-size: 0.75rem;
+      }
+      .llu-hint,
+      .llu-notice {
+        color: var(--surface-muted-foreground, var(--oc-muted, #5f524c));
+        font-size: 0.8125rem;
+      }
+      .llu-notice {
+        margin-top: 12px;
+      }
+      .llu-error {
+        margin-top: 12px;
+        color: var(--status-error, var(--oc-error, #c0392b));
+        font-size: 0.8125rem;
+      }
+      .llu-retry {
+        margin-top: 10px;
+        padding: 0;
+        border: none;
+        background: none;
+        color: var(--primary-text, var(--oc-primary-text, currentColor));
+        font: inherit;
+        font-size: 0.8125rem;
+        cursor: pointer;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .llu-retry:hover {
+        text-decoration: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="./main.js"></script>
+  </body>
+</html>

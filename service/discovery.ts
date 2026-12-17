@@ -1,28 +1,30 @@
 /**
  * Probe-gated discovery: read the config candidates and keep as targets only
- * those whose `/key/info` probe answers with the LiteLLM shape. Every other
- * candidate is reported as unconfirmed, with the reason — so a typo'd or
- * half-configured provider is explained rather than silently missing.
+ * those whose `/key/info` probe answers with the LiteLLM shape. Disabled
+ * providers are excluded before probing; every other candidate the probe does
+ * not confirm is reported with its reason so the service can log it and the
+ * picker page can list it muted.
  *
  * The probe result is cached per management root and key for a short window, so
- * `/providers` and the `/usage` that follows it share one probe, and each panel
- * expand within the window re-uses it. Successes and failures are both cached.
+ * concurrent reads share one probe and each refresh within the window re-uses
+ * it. Successes and failures are both cached.
  */
 import { readCandidates, type Candidate, type ConfigDeps } from './config.ts';
-import { readKeyInfo, type KeyInfo, type KeyInfoFailure } from './litellm.ts';
+import { readKeyInfo, type KeyInfo } from './litellm.ts';
+import type { ExclusionCode } from '../shared/exclusions.ts';
 
-export type UnconfirmedCode = KeyInfoFailure | 'no_key';
+export type UnavailableCode = ExclusionCode;
 
 type KeyInfoOk = Extract<KeyInfo, { ok: true }>;
 type ProbeResult = KeyInfo | { ok: false; code: 'no_key' };
 
-/** A candidate the probe confirmed is a LiteLLM proxy; its read is kept. */
+/** A candidate the probe confirmed and OpenCode has not disabled. */
 export type Target = { id: string; name: string; host: string; key: string; info: KeyInfoOk };
 
-/** A candidate the probe did not confirm. */
-export type Unconfirmed = { id: string; name: string; host: string; code: UnconfirmedCode };
+/** A candidate that is not usable, with the reason. */
+export type Unavailable = { id: string; name: string; host: string; code: UnavailableCode };
 
-export type Discovery = { confirmed: Target[]; unconfirmed: Unconfirmed[] };
+export type Discovery = { confirmed: Target[]; unavailable: Unavailable[] };
 
 /** How long a probe's outcome is trusted, in milliseconds. */
 export const PROBE_CACHE_MS = 60_000;
@@ -34,8 +36,8 @@ export type DiscoveryDeps = ConfigDeps & {
 };
 
 /**
- * Build a `discover(directory)` bound to one probe cache, so a service instance
- * re-uses outcomes across the `/providers` and `/usage` pair.
+ * Build a `discover()` bound to one probe cache, so a service instance
+ * re-uses outcomes across repeated reads.
  */
 export function createDiscovery(deps: DiscoveryDeps): (directory: string | null) => Promise<Discovery> {
   const cache = new Map<string, { at: number; result: ProbeResult }>();
@@ -56,13 +58,18 @@ export function createDiscovery(deps: DiscoveryDeps): (directory: string | null)
     const candidates = await readCandidates(directory, deps);
     const at = now();
     const probed = await Promise.all(
-      candidates.map(async (candidate) => ({ candidate, result: await probe(candidate, at) })),
+      candidates.map(async (candidate) => ({
+        candidate,
+        result: candidate.disabled ? null : await probe(candidate, at),
+      })),
     );
 
     const confirmed: Target[] = [];
-    const unconfirmed: Unconfirmed[] = [];
+    const unavailable: Unavailable[] = [];
     for (const { candidate, result } of probed) {
-      if (result.ok && candidate.key !== null) {
+      if (result === null) {
+        unavailable.push({ id: candidate.id, name: candidate.name, host: candidate.host, code: 'disabled' });
+      } else if (result.ok && candidate.key !== null) {
         confirmed.push({
           id: candidate.id,
           name: candidate.name,
@@ -71,7 +78,7 @@ export function createDiscovery(deps: DiscoveryDeps): (directory: string | null)
           info: result,
         });
       } else {
-        unconfirmed.push({
+        unavailable.push({
           id: candidate.id,
           name: candidate.name,
           host: candidate.host,
@@ -79,6 +86,6 @@ export function createDiscovery(deps: DiscoveryDeps): (directory: string | null)
         });
       }
     }
-    return { confirmed, unconfirmed };
+    return { confirmed, unavailable };
   };
 }

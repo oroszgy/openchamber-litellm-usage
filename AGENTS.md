@@ -3,29 +3,39 @@
 ## What this repo is
 
 `openchamber-litellm-usage` — an OpenChamber extension that adds a **LiteLLM
-Usage** section to the chat's Work Status panel. It has no rail panel: the only
-surface is a status section, backed by a local service that talks to a
-self-hosted LiteLLM proxy. The `contributes.panel` block in `package.json` is the
-manifest's required identity block (id, name, icon); it carries no `entry`, so no
-rail page appears.
+Usage** card to OpenChamber's **native Usage section** through the host's Usage
+provider role (`contributes.service.provides: ["quota"]` + `contributes.quota`,
+service route `POST /quota`), plus a **LiteLLM Usage** extension page (sidebar →
+Extension pages) for choosing which LiteLLM proxy is shown. It has no rail
+panel: the `contributes.panel` block in `package.json` is the manifest's
+required identity block (id, name, icon); it carries no `entry`, so no rail page
+appears.
 
 ## Repo map
 
-- `status/` — the Work Status section frame (`index.html` + `main.ts` → built
-  `main.js`). Runs only while the panel is shown and the section is expanded.
-  `view-model.ts` is the pure, DOM-free layer the tests drive.
+- `page/` — the picker extension page (`index.html` + `app.ts`/`main.ts` → built
+  `main.js`). Lists enabled, confirmed proxies selectable by name and
+  unavailable/disabled candidates muted with their reason; saves the choice via
+  the service.
 - `service/` — the local service (`main.ts` → built `main.js`). `main.ts` is the
   thin loopback bootstrap; `app.ts` is `createService(deps)`, the seam the tests
-  use. `config.ts` discovers providers, `litellm.ts` makes the LiteLLM calls,
-  `dates.ts` is the pure calendar maths, `jsonc.ts` parses OpenCode's config.
-- `shared/wire.ts` — the types-only wire contract both sides import with
-  `import type`, so the bundler erases it from both bundles.
-- `docs/adr/` — accepted decisions; `GLOSSARY.md` — domain vocabulary;
-  `docs/images/` — README screenshots.
+  use. `config.ts` discovers candidates from user-level OpenCode config and
+  honors `disabled_providers`; `credentials.ts` reads OpenCode 2's SQLite
+  credential store read-only; `discovery.ts` probes candidates and reports
+  unavailable reasons; `litellm.ts` makes the LiteLLM calls and maps key budget
+  windows (including reset times); `local-usage.ts` sums approximate local
+  rolling spend from OpenChamber's `usage-history.json`; `quota.ts` maps figures
+  to the host's native Usage provider contract; `selection.ts` persists the
+  selected proxy; `dates.ts` is the pure calendar maths; `jsonc.ts` parses
+  OpenCode's config.
+- `shared/` — shared types and exclusion reasons imported by both the service
+  and the page.
+- `docs/adr/` — accepted decisions; `GLOSSARY.md` — domain vocabulary.
 - `CODING_STANDARDS.md` — the review-time conventions (read before reviewing).
 - `package.json` — the `openchamber` manifest block is the source of truth for the
-  extension's id, section, service and required capabilities.
-- **Built bundles** (`status/main.js`, `service/main.js`) are committed so the repo
+  extension's id, page, service role (`quota`), required capabilities and
+  OpenChamber engine floor (`>=2.10.1`).
+- **Built bundles** (`service/main.js`, `page/main.js`) are committed so the repo
   installs directly from a URL. Regenerate with `bun run build`; never hand-edit
   them, and never commit a source change without them. CI's `check:bundles` fails
   on drift.
@@ -35,7 +45,7 @@ rail page appears.
 
 A user-observable change gets a version bump and a `CHANGELOG.md` entry, landed in
 one **release commit** on its feature branch, e.g.
-`release: 0.2.0 — spend and rolling windows`. Bump the minor for a feature, the
+`release: 0.5.0 — native Usage provider`. Bump the minor for a feature, the
 patch for a fix: OpenChamber reloads an extension when its `version` changes, so
 the bump is what makes a new manifest take effect. The release commit must carry
 regenerated bundles. Docs- and chore-only changes leave the version alone.

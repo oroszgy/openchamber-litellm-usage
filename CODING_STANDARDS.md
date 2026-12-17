@@ -22,16 +22,20 @@ repository URL. Never edit them by hand; regenerate and commit them instead.
 - **The service never hands the guest an internal error.** The unhandled-error
   catch logs locally and returns a generic `upstream_error`; a message that crosses
   the wire is one the code chose to write.
-- **Pure logic is separated from I/O.** `status/view-model.ts` builds the strings
-  the section shows and touches no DOM; `service/dates.ts` is the calendar maths,
-  taking the instant or the zone it needs. The surface modules are `status/app.ts`
-  (wiring + DOM) and the bundle entries `status/main.ts` and `service/main.ts`.
-- **One wire contract.** The JSON shapes that cross `serviceRequest` live in
-  `shared/wire.ts` as types only; both sides import them with `import type`. Raw
-  LiteLLM JSON never crosses the wire — normalise it in `service/litellm.ts`.
-- **The service is read-only and local.** It binds loopback, requires the
-  host-issued bearer on every route (including `/health`), and makes no LiteLLM
-  writes.
+- **Pure logic is separated from I/O.** `service/quota.ts` maps figures to the
+  host's native Usage provider contract and touches no DOM; `service/dates.ts`
+  is the calendar maths, taking the instant or the zone it needs. The surface
+  modules are `page/app.ts` (wiring + DOM) and the bundle entries `page/main.ts`
+  and `service/main.ts`.
+- **One wire contract.** The shapes that cross `serviceRequest` between the
+  picker page and the service live in `shared/picker.ts` as types only; both
+  sides import them with `import type`. The host quota contract comes from
+  `@openchamber/sdk`. Raw LiteLLM JSON never crosses the wire — normalise it in
+  `service/litellm.ts` and `service/quota.ts`.
+- **The service is local and read-only toward LiteLLM.** It binds loopback,
+  requires the host-issued bearer on every route (including `/health`), reads
+  OpenCode's config and credential store read-only, writes only its own
+  `selection.json` in the service data dir, and makes no LiteLLM writes.
 
 ## Tests
 

@@ -47,8 +47,8 @@ test('every provider with a base URL is a candidate, whatever its name', async (
   };
   const candidates = await readCandidates('/proj', deps(files));
   expect(candidates).toEqual([
-    { id: 'openai', name: 'OpenAI', host: 'https://api.openai.com', key: 'x' },
-    { id: 'litelm', name: 'Litelm', host: 'https://h', key: 'sk-test' },
+    { id: 'openai', name: 'OpenAI', host: 'https://api.openai.com', key: 'x', disabled: false },
+    { id: 'litelm', name: 'Litelm', host: 'https://h', key: 'sk-test', disabled: false },
   ]);
 });
 
@@ -66,7 +66,7 @@ test('a provider with a base URL but no key is still a candidate, keyless', asyn
     }),
   };
   expect(await readCandidates('/proj', deps(files))).toEqual([
-    { id: 'litellm', name: 'LiteLLM', host: 'https://h', key: null },
+    { id: 'litellm', name: 'LiteLLM', host: 'https://h', key: null, disabled: false },
   ]);
 });
 
@@ -77,7 +77,7 @@ test('the custom config wins over the project, which wins over the global', asyn
     '/proj/opencode.json': JSON.stringify(provider('https://proj/v1')),
   };
   const candidates = await readCandidates('/proj', deps(files));
-  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://custom', key: 'sk-test' }]);
+  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://custom', key: 'sk-test', disabled: false }]);
 });
 
 test('.opencode/opencode.json beats the project root, and opencode.json beats .jsonc', async () => {
@@ -87,7 +87,7 @@ test('.opencode/opencode.json beats the project root, and opencode.json beats .j
     '/proj/.opencode/opencode.json': JSON.stringify(provider('https://dot/v1')),
   };
   const candidates = await readCandidates('/proj', deps(files));
-  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://dot', key: 'sk-test' }]);
+  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://dot', key: 'sk-test', disabled: false }]);
 });
 
 test('OPENCODE_CONFIG names the custom config, replacing the managed fallback', async () => {
@@ -96,13 +96,13 @@ test('OPENCODE_CONFIG names the custom config, replacing the managed fallback', 
     '/proj/opencode.json': JSON.stringify(provider('https://proj/v1')),
   };
   const candidates = await readCandidates('/proj', deps(files, { vars: { OPENCODE_CONFIG: '/custom/opencode.json' } }));
-  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://custom', key: 'sk-test' }]);
+  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://custom', key: 'sk-test', disabled: false }]);
 });
 
 test('OPENCODE_CONFIG_DIR moves the global config directory', async () => {
   const files = { '/alt/opencode/opencode.json': JSON.stringify(provider('https://alt/v1')) };
   const candidates = await readCandidates(null, deps(files, { vars: { OPENCODE_CONFIG_DIR: '/alt/opencode' } }));
-  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://alt', key: 'sk-test' }]);
+  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://alt', key: 'sk-test', disabled: false }]);
 });
 
 test('the key falls back to OpenCode auth.json when the entry has none', async () => {
@@ -113,7 +113,7 @@ test('the key falls back to OpenCode auth.json when the entry has none', async (
     '/home/test/.local/share/opencode/auth.json': JSON.stringify({ litellm: { key: 'sk-auth' } }),
   };
   const candidates = await readCandidates('/proj', deps(files));
-  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://h', key: 'sk-auth' }]);
+  expect(candidates).toEqual([{ id: 'litellm', name: 'LiteLLM', host: 'https://h', key: 'sk-auth', disabled: false }]);
 });
 
 test('an {env:} key reference is resolved from the environment', async () => {
@@ -162,7 +162,7 @@ test('the v2 spelling (providers + settings) is understood', async () => {
     }),
   };
   expect(await readCandidates('/proj', deps(files))).toEqual([
-    { id: 'litellm', name: 'LiteLLM', host: 'https://h', key: 'sk-v2' },
+    { id: 'litellm', name: 'LiteLLM', host: 'https://h', key: 'sk-v2', disabled: false },
   ]);
 });
 
@@ -180,4 +180,71 @@ test('parseJsonc strips line and block comments and trailing commas', () => {
   }`;
   expect(parseJsonc(source)).toEqual({ a: 1, b: '// not a comment', c: [1, 2] });
   expect(() => parseJsonc('{ nope')).toThrow();
+});
+
+test('a provider listed in disabled_providers is marked disabled', async () => {
+  const files = {
+    '/proj/opencode.json': JSON.stringify({
+      providers: {
+        litellm: { name: 'LiteLLM DEV', settings: { baseURL: 'https://dev/v1', apiKey: 'sk-dev' } },
+        litellm_stagin: { name: 'LiteLLM', settings: { baseURL: 'https://staging/v1' } },
+      },
+      disabled_providers: ['litellm'],
+    }),
+  };
+  const candidates = await readCandidates('/proj', deps(files));
+  expect(candidates.map((entry) => [entry.id, entry.disabled])).toEqual([
+    ['litellm', true],
+    ['litellm_stagin', false],
+  ]);
+});
+
+test('disabled_providers from any config layer disables the provider', async () => {
+  const files = {
+    '/home/test/.config/opencode/opencode.json': JSON.stringify({
+      providers: { litellm: { settings: { baseURL: 'https://h/v1', apiKey: 'sk-test' } } },
+      disabled_providers: ['litellm'],
+    }),
+    '/proj/opencode.json': JSON.stringify({ providers: {} }),
+  };
+  const candidates = await readCandidates('/proj', deps(files));
+  expect(candidates[0]?.disabled).toBe(true);
+});
+
+test('the key falls back to OpenCode 2 credential store after inline config and auth.json', async () => {
+  const files = {
+    '/proj/opencode.json': JSON.stringify({
+      providers: {
+        staging: { name: 'Staging', settings: { baseURL: 'https://staging/v1' } },
+        legacy: { name: 'Legacy', settings: { baseURL: 'https://legacy/v1' } },
+      },
+    }),
+    '/home/test/.local/share/opencode/auth.json': JSON.stringify({ legacy: { key: 'sk-auth' } }),
+  };
+  const seen: string[] = [];
+  const candidates = await readCandidates('/proj', {
+    ...deps(files),
+    readCredentialKey: async (id) => {
+      seen.push(id);
+      return id === 'staging' ? 'sk-db' : 'sk-db-other';
+    },
+  });
+  expect(seen).toEqual(['staging']);
+  expect(candidates.find((entry) => entry.id === 'staging')?.key).toBe('sk-db');
+  expect(candidates.find((entry) => entry.id === 'legacy')?.key).toBe('sk-auth');
+});
+
+test('a credential DB failure leaves the key unresolved instead of failing discovery', async () => {
+  const files = {
+    '/proj/opencode.json': JSON.stringify({
+      providers: { staging: { name: 'Staging', settings: { baseURL: 'https://staging/v1' } } },
+    }),
+  };
+  const candidates = await readCandidates('/proj', {
+    ...deps(files),
+    readCredentialKey: async () => {
+      throw new Error('sqlite unavailable');
+    },
+  });
+  expect(candidates[0]?.key).toBeNull();
 });

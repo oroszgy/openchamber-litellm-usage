@@ -39,9 +39,9 @@ test('a candidate whose probe answers with the LiteLLM shape is confirmed', asyn
   const files = config({ litellm: { options: { baseURL: 'https://h/v1', apiKey: 'sk-test' } } });
   const { impl } = stubFetch({ 'https://h/key/info': { body: { info: { spend: 5, user_id: 'u1' } } } });
 
-  const { confirmed, unconfirmed } = await discoveryFor(files, impl)('/proj');
+  const { confirmed, unavailable } = await discoveryFor(files, impl)('/proj');
 
-  expect(unconfirmed).toEqual([]);
+  expect(unavailable).toEqual([]);
   expect(confirmed).toHaveLength(1);
   expect(confirmed[0]).toMatchObject({ id: 'litellm', name: 'litellm', host: 'https://h', key: 'sk-test' });
   expect(confirmed[0]?.info).toMatchObject({ ok: true, spend: 5, userId: 'u1' });
@@ -73,10 +73,10 @@ test('each probe failure is reported with its code', async () => {
     // https://e is not stubbed: the stub throws, standing in for unreachable.
   });
 
-  const { confirmed, unconfirmed } = await discoveryFor(files, impl)('/proj');
+  const { confirmed, unavailable } = await discoveryFor(files, impl)('/proj');
 
   expect(confirmed).toEqual([]);
-  expect(Object.fromEntries(unconfirmed.map((entry) => [entry.id, entry.code]))).toEqual({
+  expect(Object.fromEntries(unavailable.map((entry) => [entry.id, entry.code]))).toEqual({
     unauth: 'unauthorized',
     missing: 'unsupported_proxy',
     unshaped: 'unsupported_proxy',
@@ -90,10 +90,10 @@ test('a keyless candidate is never probed', async () => {
   const files = config({ keyless: { options: { baseURL: 'https://f/v1' } } });
   const { impl, calls } = stubFetch({});
 
-  const { unconfirmed } = await discoveryFor(files, impl)('/proj');
+  const { unavailable } = await discoveryFor(files, impl)('/proj');
 
   expect(calls).toEqual([]);
-  expect(unconfirmed[0]?.code).toBe('no_key');
+  expect(unavailable[0]?.code).toBe('no_key');
 });
 
 test('a probe outcome is cached until the window elapses', async () => {
@@ -122,4 +122,34 @@ test('a failed probe is cached too, so a dead proxy is not re-probed each time',
   await discover('/proj');
 
   expect(calls).toHaveLength(1);
+});
+
+test('a disabled candidate is reported disabled and never probed', async () => {
+  const files = {
+    '/proj/opencode.json': JSON.stringify({
+      providers: {
+        litellm: { options: { baseURL: 'https://h/v1', apiKey: 'sk-test' } },
+      },
+      disabled_providers: ['litellm'],
+    }),
+  };
+  const { impl, calls } = stubFetch({});
+  const { confirmed, unavailable } = await discoveryFor(files, impl)('/proj');
+  expect(confirmed).toEqual([]);
+  expect(unavailable).toEqual([{ id: 'litellm', name: 'litellm', host: 'https://h', code: 'disabled' }]);
+  expect(calls).toEqual([]);
+});
+
+test('a key from OpenCode 2 credential store can confirm a candidate', async () => {
+  const files = config({ litellm_stagin: { name: 'LiteLLM', settings: { baseURL: 'https://staging/v1' } } });
+  const { impl } = stubFetch({ 'https://staging/key/info': { body: { info: { spend: 5 } } } });
+  const discover = createDiscovery({
+    readText: async (path) => files[path] ?? null,
+    readCredentialKey: async (id) => (id === 'litellm_stagin' ? 'sk-db' : null),
+    env,
+    fetch: impl,
+    now: () => 0,
+  });
+  const { confirmed } = await discover('/proj');
+  expect(confirmed.map((target) => target.id)).toEqual(['litellm_stagin']);
 });

@@ -6,6 +6,47 @@ version follows [Semantic Versioning](https://semver.org/) — minor for a featu
 patch for a fix. The bump and the entry land in the same commit as the change; see
 the Versioning section of `AGENTS.md`.
 
+## 0.5.0 — 2026-12-17
+
+### Added
+
+- **Native Usage provider.** LiteLLM figures now appear inside OpenChamber's
+  native **Usage** section as a **LiteLLM Usage** card (Work Status and the full
+  Usage page), using the host's rows, typography, spacing, status colours and
+  reset text. Requires OpenChamber **2.10.1+**.
+- **Proxy picker page.** Sidebar → Extension pages → **LiteLLM Usage** lets you
+  choose among enabled, confirmed LiteLLM proxies. Unavailable and disabled
+  candidates stay listed muted with their reason; the choice is persisted in the
+  service's data dir, falling back to the default usable proxy.
+- **OpenCode 2 credentials.** Keys fall back to OpenCode 2's read-only
+  `opencode.db` `credential` table after inline config and `auth.json`.
+- **Reset times.** Budget-window rows show LiteLLM's per-window reset time via
+  the host's native `resetAt` (e.g. `Last 7 days  Mon 01:00  4%`).
+- **Rolling spend fallback.** If `/user/daily/activity` is unavailable (e.g. a
+  service-account key blocked from user analytics), real daily totals come from
+  LiteLLM's `/spend/logs` for the key, plus a `Spend` row with the key's
+  cumulative `spend` from `/key/info`. If `/spend/logs` is also unavailable and
+  the key has no budget windows, `Today/Last 7 days/Last 30 days (local)` are
+  approximated from OpenChamber's `usage-history.json` (or `Spend` alone when
+  the history has no entry), instead of “No rate limits reported.”
+
+### Changed
+
+- Rolling spend is passed as native `valueLabel` windows; budget-window rows
+  show only the percentage and tone. `planLabel` carries the selected proxy's
+  name to the Usage page header.
+- `disabled_providers` is honored: those providers are excluded before probing.
+  Unavailable candidates are omitted from the native card (host default), logged
+  with their reason, and listed muted on the picker page.
+- The extension icon is now the official LiteLLM monogram in black/white
+  (`icon.svg` / `icon-dark.svg`).
+
+### Removed
+
+- The custom Work Status **LiteLLM Usage** section, its iframe, CSS and service
+  routes, and the header provider select.
+- The `$spend of $cap` detail beside budget percentages.
+
 ## 0.4.0 — 2026-10-29
 
 ### Added

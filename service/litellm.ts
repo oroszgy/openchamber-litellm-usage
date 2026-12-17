@@ -9,9 +9,20 @@
  */
 import { createHash } from 'node:crypto';
 import type { DailyBucket } from './dates.ts';
-import type { BudgetPeriod, Budgets } from '../shared/wire.ts';
 
 export type KeyInfoFailure = 'unauthorized' | 'unsupported_proxy' | 'provider_unreachable' | 'upstream_error';
+
+/** Today, the last 7 days and the last 30 days, each a local calendar day. */
+export type Rolling = { day: number; week: number; month: number };
+
+/** A key's own budget window, mapped onto one of the native Usage rows. */
+export type BudgetPeriod = 'day' | 'week' | 'month' | 'total';
+
+/** A cap and the spend against it in the window's current cycle. */
+export type Budget = { cap: number; spend: number; resetAt?: number };
+
+/** Only the periods the key actually has a window for. */
+export type Budgets = Partial<Record<BudgetPeriod, Budget>>;
 
 /** A LiteLLM proxy and the virtual key to read it with. */
 export type Target = { host: string; key: string };
@@ -81,7 +92,7 @@ function readBudgets(info: Record<string, unknown>, spend: number): Budgets | un
   if (legacyCap !== undefined) {
     const duration = typeof info.budget_duration === 'string' ? info.budget_duration.trim() : '';
     const period = duration.length > 0 ? periodFor(duration) : 'total';
-    if (period) keepTighter(budgets, period, { cap: legacyCap, spend });
+    if (period) keepTighter(budgets, period, budgetWindow(info, 'budget_reset_at', { cap: legacyCap, spend }));
   }
 
   const limits = info.budget_limits;
@@ -99,11 +110,37 @@ function readBudgets(info: Record<string, unknown>, spend: number): Budgets | un
       const usageEntry = byDuration[rawDuration] ?? byDuration[rawDuration.toLowerCase()];
       const windowSpend = numberAt(usageEntry, 'current_spend');
       if (windowSpend === undefined) continue;
-      keepTighter(budgets, period, { cap, spend: windowSpend });
+      keepTighter(budgets, period, budgetWindow(record, 'reset_at', { cap, spend: windowSpend }));
     }
   }
 
   return Object.keys(budgets).length > 0 ? budgets : undefined;
+}
+
+/** Attach the window's reset time, when the proxy reports a readable one. */
+function budgetWindow(
+  source: Record<string, unknown>,
+  key: string,
+  window: { cap: number; spend: number },
+): Budget {
+  const resetAt = timestampAt(source, key);
+  return resetAt === undefined ? window : { ...window, resetAt };
+}
+
+/** Parse LiteLLM reset timestamps to epoch milliseconds. */
+function timestampAt(source: Record<string, unknown>, key: string): number | undefined {
+  const raw = source[key];
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return undefined;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) && ms >= 0 && Number.isSafeInteger(ms) ? ms : undefined;
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    const ms = Math.round(raw > 1e12 ? raw : raw * 1000);
+    return Number.isSafeInteger(ms) && ms >= 0 ? ms : undefined;
+  }
+  return undefined;
 }
 
 function periodFor(duration: string): BudgetPeriod | null {
@@ -126,7 +163,7 @@ function periodFor(duration: string): BudgetPeriod | null {
 }
 
 /** Keep the window whose spend is the largest share of its cap. */
-function keepTighter(budgets: Budgets, period: BudgetPeriod, candidate: { cap: number; spend: number }): void {
+function keepTighter(budgets: Budgets, period: BudgetPeriod, candidate: Budget): void {
   const current = budgets[period];
   if (!current || ratio(candidate) > ratio(current)) budgets[period] = candidate;
 }
@@ -134,6 +171,54 @@ function keepTighter(budgets: Budgets, period: BudgetPeriod, candidate: { cap: n
 function ratio(window: { cap: number; spend: number }): number {
   if (window.cap <= 0) return window.spend > 0 ? Number.POSITIVE_INFINITY : 0;
   return window.spend / window.cap;
+}
+
+/**
+ * Daily spend aggregated by `/spend/logs` for keys that cannot call
+ * `/user/daily/activity` (for example service-account keys). Returns `null`
+ * when the route is unavailable or the response is unreadable.
+ */
+export async function readSpendLogs(
+  fetchImpl: typeof fetch,
+  target: Target,
+  startDate: string,
+  endDate: string,
+): Promise<DailyBucket[] | null> {
+  const apiKey = createHash('sha256').update(target.key).digest('hex');
+  const query = new URLSearchParams({
+    api_key: apiKey,
+    start_date: startDate,
+    end_date: endDate,
+  });
+
+  let response: Response;
+  try {
+    response = await fetchImpl(`${target.host}/spend/logs?${query.toString()}`, {
+      headers: { authorization: `Bearer ${target.key}` },
+    });
+  } catch {
+    return null;
+  }
+  if (!response.ok) return null;
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(body)) return null;
+
+  const buckets: DailyBucket[] = [];
+  for (const entry of body) {
+    if (entry === null || typeof entry !== 'object') continue;
+    const start = (entry as { startTime?: unknown }).startTime;
+    const spend = (entry as { spend?: unknown }).spend;
+    if (typeof start !== 'string' || typeof spend !== 'number' || !Number.isFinite(spend)) continue;
+    const date = start.slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) buckets.push({ date, spend });
+  }
+  return buckets;
 }
 
 /** Returns the daily buckets, or `null` when the activity call can't be used. */

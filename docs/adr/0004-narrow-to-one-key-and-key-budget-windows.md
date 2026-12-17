@@ -1,6 +1,10 @@
 # 4. Narrow to one key: rolling spend and key budget windows
 
-- **Status**: Accepted
+- **Status**: Superseded in part by
+  [ADR-0005](0005-native-usage-provider.md) — the native Usage provider
+  replaces the custom section, header picker and row metrics, drops spend/cap
+  detail, and shows budget-window reset times. The narrow key-window scope
+  remains.
 - **Date**: 2026-10-29
 - **Supersedes**: the budget-row parts of the architecture spec
   ([#12](https://github.com/oroszgy/openchamber-litellm-usage/issues/12)),

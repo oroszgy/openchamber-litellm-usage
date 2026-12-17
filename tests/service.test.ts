@@ -4,9 +4,12 @@ import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createService, type ServiceDeps } from '../service/app';
+import { createMemorySelection, type SelectionStore } from '../service/selection';
 
 const TOKEN = 'test-token';
 const auth = () => ({ authorization: `Bearer ${TOKEN}` });
+const CONFIG = '/home/test/.config/opencode/opencode.json';
+const AUTH = '/home/test/.local/share/opencode/auth.json';
 
 const cleaners: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -28,12 +31,15 @@ type Fake = {
   setActivity: (activity: Record<string, unknown>) => void;
   setActivityStatus: (status: number) => void;
   setActivityPage: (page: (page: number) => Record<string, unknown>) => void;
+  setSpendLogs: (logs: unknown, status?: number) => void;
 };
 
 async function fakeLitellm(seed?: {
   info?: Record<string, unknown>;
   activity?: Record<string, unknown>;
   activityStatus?: number;
+  spendLogs?: unknown;
+  spendLogsStatus?: number;
 }): Promise<Fake> {
   const calls: string[] = [];
   const auth: Array<string | undefined> = [];
@@ -41,6 +47,8 @@ async function fakeLitellm(seed?: {
   let activity = seed?.activity ?? { results: [] };
   let activityStatus = seed?.activityStatus ?? 200;
   let activityPage: ((page: number) => Record<string, unknown>) | null = null;
+  let spendLogs: unknown = seed?.spendLogs ?? null;
+  let spendLogsStatus = seed?.spendLogsStatus ?? 200;
 
   const server = createServer((req, res) => {
     calls.push(req.url ?? '');
@@ -54,6 +62,10 @@ async function fakeLitellm(seed?: {
     if (url.pathname === '/user/daily/activity') {
       if (activityPage) return send(activityPage(Number(url.searchParams.get('page') ?? '1')), activityStatus);
       return send(activity, activityStatus);
+    }
+    if (url.pathname === '/spend/logs') {
+      if (spendLogs === null) return send({ detail: 'not found' }, 404);
+      return send(spendLogs, spendLogsStatus);
     }
     return send({ error: 'not found' }, 404);
   });
@@ -75,17 +87,33 @@ async function fakeLitellm(seed?: {
     setActivityPage: (next) => {
       activityPage = next;
     },
+    setSpendLogs: (next, status = 200) => {
+      spendLogs = next;
+      spendLogsStatus = status;
+    },
   };
 }
 
-type Harness = { url: string; reads: string[]; fake: Fake };
+type Harness = {
+  url: string;
+  reads: string[];
+  fake: Fake;
+  selection: SelectionStore;
+  logs: string[];
+};
 
 async function service(
   fake: Fake,
   files: Record<string, string>,
-  env: Partial<ServiceDeps['env']> = {},
+  options: {
+    env?: Partial<ServiceDeps['env']>;
+    selection?: SelectionStore;
+    readCredentialKey?: (providerId: string) => Promise<string | null>;
+  } = {},
 ): Promise<Harness> {
   const reads: string[] = [];
+  const logs: string[] = [];
+  const selection = options.selection ?? createMemorySelection();
   const deps: ServiceDeps = {
     token: TOKEN,
     fetch,
@@ -96,7 +124,12 @@ async function service(
       xdgDataHome: '/home/test/.local/share',
       vars: {},
       timeZone: 'UTC',
-      ...env,
+      ...options.env,
+    },
+    readCredentialKey: options.readCredentialKey,
+    selection,
+    log: (message) => {
+      logs.push(message);
     },
     readText: async (path) => {
       reads.push(path);
@@ -106,24 +139,68 @@ async function service(
   const server = createServer(createService(deps));
   const url = await listen(server);
   cleaners.push(() => new Promise((resolve) => server.close(() => resolve())));
-  return { url, reads, fake };
+  return { url, reads, fake, selection, logs };
 }
 
-function opencodeConfig(baseURL: string, id = 'litellm', name = 'LiteLLM'): string {
+function config(entries: Record<string, unknown>, disabled?: string[]): string {
+  return JSON.stringify({
+    providers: entries,
+    ...(disabled === undefined ? {} : { disabled_providers: disabled }),
+  });
+}
+
+function v1Config(baseURL: string, id = 'litellm', name = 'LiteLLM'): string {
   return JSON.stringify({
     provider: { [id]: { name, options: { baseURL: `${baseURL}/v1`, apiKey: 'sk-test' } } },
   });
 }
 
-type Usage = {
-  rolling?: { day: number; week: number; month: number };
-  budgets?: Record<string, { cap: number; spend: number }>;
-  notice?: string;
+function v2Config(entries: Record<string, { name: string; baseURL: string; apiKey?: string }>, disabled?: string[]): string {
+  const providers: Record<string, unknown> = {};
+  for (const [id, entry] of Object.entries(entries)) {
+    providers[id] = {
+      name: entry.name,
+      settings: { baseURL: entry.baseURL, ...(entry.apiKey ? { apiKey: entry.apiKey } : {}) },
+    };
+  }
+  return config(providers, disabled);
+}
+
+function quotaBody(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    v: 1,
+    requestId: 'req-1',
+    method: 'usage.read',
+    provider: 'ext-litellm-usage',
+    input: { credentials: {} },
+    ...overrides,
+  });
+}
+
+async function postQuota(url: string, body = quotaBody(), headers: Record<string, string> = auth()) {
+  return fetch(`${url}/quota`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body,
+  });
+}
+
+type QuotaData = {
+  ok: boolean;
+  configured: boolean;
+  error?: string;
+  planLabel?: string | null;
+  usage: null | {
+    windows: Record<
+      string,
+      { usedPercent: number | null; valueLabel?: string | null; resetAt?: number | null }
+    >;
+  };
 };
 
 test('health is pure liveness and requires the bearer', async () => {
   const fake = await fakeLitellm();
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
+  const h = await service(fake, { [CONFIG]: v1Config(fake.url) });
 
   const unauth = await fetch(`${h.url}/health`);
   expect(unauth.status).toBe(401);
@@ -136,23 +213,7 @@ test('health is pure liveness and requires the bearer', async () => {
   expect(h.reads).toHaveLength(0);
 });
 
-test('providers lists confirmed targets without the host or key', async () => {
-  const fake = await fakeLitellm();
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
-
-  const res = await fetch(`${h.url}/providers?directory=/proj`, { headers: auth() });
-  expect(res.status).toBe(200);
-  const body = (await res.json()) as { providers: unknown[]; default: string; rejected?: unknown };
-
-  expect(body.default).toBe('litellm');
-  expect(body.providers).toEqual([{ id: 'litellm', name: 'LiteLLM' }]);
-  expect(body.rejected).toBeUndefined();
-  expect(JSON.stringify(body)).not.toContain('sk-test');
-  expect(JSON.stringify(body)).not.toContain(fake.url);
-  expect(fake.calls.filter((call) => call === '/key/info')).toHaveLength(1);
-});
-
-test('usage buckets the rolling windows and keeps the activity query', async () => {
+test('quota returns rolling rows as native Usage windows with a planLabel', async () => {
   const fake = await fakeLitellm({
     info: { spend: 1536.61, user_id: 'u1' },
     activity: {
@@ -165,36 +226,114 @@ test('usage buckets the rolling windows and keeps the activity query', async () 
       ],
     },
   });
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
+  const h = await service(fake, {
+    [CONFIG]: v1Config(fake.url, 'litellm', 'LiteLLM DEV'),
+  });
 
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
+  const res = await postQuota(h.url);
   expect(res.status).toBe(200);
-  const body = (await res.json()) as Usage;
-
-  expect(body.rolling?.day).toBeCloseTo(1.2);
-  expect(body.rolling?.week).toBeCloseTo(2.7);
-  expect(body.rolling?.month).toBeCloseTo(5.7);
-  expect(body.budgets).toBeUndefined();
-  expect(body.notice).toBeUndefined();
+  const body = (await res.json()) as { ok: true; data: QuotaData };
+  expect(body.ok).toBe(true);
+  expect(body.data).toEqual({
+    ok: true,
+    configured: true,
+    planLabel: 'LiteLLM DEV',
+    usage: {
+      windows: {
+        Today: { usedPercent: null, valueLabel: '$1.20' },
+        'Last 7 days': { usedPercent: null, valueLabel: '$2.70' },
+        'Last 30 days': { usedPercent: null, valueLabel: '$5.70' },
+      },
+    },
+  });
+  expect(JSON.stringify(body)).not.toContain('sk-test');
+  expect(JSON.stringify(body)).not.toContain(fake.url);
 
   const hash = createHash('sha256').update('sk-test').digest('hex');
-  const activityIndex = fake.calls.findIndex((call) => call.startsWith('/user/daily/activity'));
-  const activity = fake.calls[activityIndex]!;
+  const activity = fake.calls.find((call) => call.startsWith('/user/daily/activity'))!;
   expect(activity).toContain(`api_key=${hash}`);
-  expect(activity).toContain('start_date=');
   expect(activity).toContain('end_date=2026-10-09');
-  expect(activity).toContain('include_current_utc_day=true');
-  expect(activity).toContain('timezone=0');
-  expect(activity).toContain('page=1');
-  expect(fake.auth[activityIndex]).toBe('Bearer sk-test');
+  expect(fake.calls.filter((call) => call === '/key/info')).toHaveLength(1);
 });
 
-test('activity pages are read to the end and a day split across them is summed', async () => {
+test('quota budget windows render used percent and reset time, without spend/cap detail', async () => {
+  const fake = await fakeLitellm({
+    info: {
+      spend: 0,
+      user_id: 'u1',
+      max_budget: 10,
+      budget_duration: '24h',
+      budget_reset_at: '2026-10-10T00:00:00+00:00',
+      budget_limits: [
+        { budget_duration: '7d', max_budget: 100, reset_at: '2026-10-12T00:00:00+00:00' },
+        { budget_duration: '30d', max_budget: 100, reset_at: 'not-a-date' },
+      ],
+      budget_limits_usage: {
+        '7d': { current_spend: 25 },
+        '30d': { current_spend: 80 },
+      },
+    },
+    activity: {
+      results: [{ date: '2026-10-09', metrics: { spend: 4 } }],
+    },
+  });
+  const h = await service(fake, { [CONFIG]: v1Config(fake.url) });
+
+  const res = await postQuota(h.url);
+  const body = (await res.json()) as { ok: true; data: QuotaData };
+
+  const windows = body.data.usage!.windows;
+  expect(windows['Today']).toEqual({
+    usedPercent: 0,
+    resetAt: Date.parse('2026-10-10T00:00:00+00:00'),
+  });
+  // rolling spend shows through when no budget covers the week? 7d covers it,
+  // so the budget wins there.
+  expect(windows['Last 7 days']).toEqual({
+    usedPercent: 25,
+    resetAt: Date.parse('2026-10-12T00:00:00+00:00'),
+  });
+  expect(windows['Last 30 days']).toEqual({ usedPercent: 80 });
+  expect(windows['Today']).toBeDefined();
+  expect(JSON.stringify(windows)).not.toContain('of $');
+});
+
+test('a rolling row stays as formatted spend where no budget window matches', async () => {
+  const fake = await fakeLitellm({
+    info: {
+      spend: 0,
+      user_id: 'u1',
+      budget_limits: [{ budget_duration: '24h', max_budget: 10, reset_at: '2026-10-10T00:00:00Z' }],
+      budget_limits_usage: { '24h': { current_spend: 8.4 } },
+    },
+    activity: { results: [{ date: '2026-10-09', metrics: { spend: 2 } }] },
+  });
+  const h = await service(fake, { [CONFIG]: v1Config(fake.url) });
+
+  const body = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
+  expect(body.data.usage!.windows).toEqual({
+    Today: { usedPercent: 84, resetAt: Date.parse('2026-10-10T00:00:00Z') },
+    'Last 7 days': { usedPercent: null, valueLabel: '$2.00' },
+    'Last 30 days': { usedPercent: null, valueLabel: '$2.00' },
+  });
+});
+
+test('a lifetime max_budget becomes a Total percentage row', async () => {
+  const fake = await fakeLitellm({
+    info: { spend: 42, user_id: 'u1', max_budget: 100 },
+    activity: { results: [] },
+  });
+  const h = await service(fake, { [CONFIG]: v1Config(fake.url) });
+
+  const body = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
+  expect(body.data.usage!.windows.Total).toEqual({ usedPercent: 42 });
+});
+
+test('activity paging sums a day split across pages', async () => {
   const fake = await fakeLitellm({
     info: { spend: 0, user_id: 'u1' },
     activity: { results: [], metadata: { has_more: false } },
   });
-  // The live endpoint can return part of a day on each page; both parts count.
   const pages: Record<number, Record<string, unknown>> = {
     1: {
       results: [
@@ -212,229 +351,279 @@ test('activity pages are read to the end and a day split across them is summed',
     },
   };
   fake.setActivityPage((page) => pages[page] ?? { results: [], metadata: { has_more: false } });
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
+  const h = await service(fake, { [CONFIG]: v1Config(fake.url) });
 
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as Usage;
-
-  expect(body.rolling?.day).toBeCloseTo(1.2);
-  expect(body.rolling?.week).toBeCloseTo(2.2);
-  expect(body.rolling?.month).toBeCloseTo(5.2);
+  const body = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
+  expect(body.data.usage!.windows['Today']).toEqual({ usedPercent: null, valueLabel: '$1.20' });
+  expect(body.data.usage!.windows['Last 7 days']).toEqual({ usedPercent: null, valueLabel: '$2.20' });
+  expect(body.data.usage!.windows['Last 30 days']).toEqual({ usedPercent: null, valueLabel: '$5.20' });
   expect(fake.calls.filter((call) => call.startsWith('/user/daily/activity'))).toHaveLength(2);
 });
 
-test('a legacy max_budget + budget_duration maps to its period', async () => {
+test('disabled_providers excludes a provider from targets and logs the reason', async () => {
   const fake = await fakeLitellm({
-    info: { spend: 8.4, user_id: 'u1', max_budget: 10, budget_duration: '24h' },
+    info: { spend: 5, user_id: 'u1' },
+    activity: { results: [{ date: '2026-10-09', metrics: { spend: 1 } }] },
   });
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
-
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as Usage;
-  expect(body.budgets).toEqual({ day: { cap: 10, spend: 8.4 } });
-});
-
-test('budget_limits pairs each window with its usage', async () => {
-  const fake = await fakeLitellm({
-    info: {
-      spend: 0,
-      user_id: 'u1',
-      budget_limits: [
-        { budget_duration: '24h', max_budget: 10 },
-        { budget_duration: '30d', max_budget: 100 },
-        { budget_duration: '5h', max_budget: 2 },
-      ],
-      budget_limits_usage: {
-        '24h': { current_spend: 8.4 },
-        '30d': { current_spend: 21 },
-        '5h': { current_spend: 1 },
-      },
+  const h = await service(
+    fake,
+    {
+      [CONFIG]: v2Config(
+        {
+          litellm: { name: 'LiteLLM DEV', baseURL: `${fake.url}/v1`, apiKey: 'sk-test' },
+          litellm_stagin: { name: 'LiteLLM', baseURL: 'http://127.0.0.1:9/v1', apiKey: 'sk-staging' },
+        },
+        ['litellm'],
+      ),
     },
-  });
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
+  );
 
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as Usage;
-  expect(body.budgets).toEqual({
-    day: { cap: 10, spend: 8.4 },
-    month: { cap: 100, spend: 21 },
-  });
+  // LiteLLM DEV is disabled and never probed; LiteLLM staging cannot be reached.
+  const res = await postQuota(h.url);
+  const body = (await res.json()) as { ok: true; data: QuotaData };
+  expect(body.data.ok).toBe(false);
+  expect(body.data.error).toContain('LiteLLM DEV: disabled in OpenCode');
+  expect(body.data.error).toContain('LiteLLM: could not be reached');
+  expect(fake.calls.filter((call) => call === '/key/info')).toHaveLength(0);
+  expect(h.logs.some((line) => line.includes('litellm: disabled'))).toBe(true);
 });
 
-test('the tighter window wins when two forms cover the same period', async () => {
+test('a key from the OpenCode 2 credential fallback makes a provider usable', async () => {
   const fake = await fakeLitellm({
-    info: {
-      spend: 8.4,
-      user_id: 'u1',
-      max_budget: 10,
-      budget_duration: '24h',
-      budget_limits: [{ budget_duration: '24h', max_budget: 20 }],
-      budget_limits_usage: { '24h': { current_spend: 10 } },
-    },
+    info: { spend: 5, user_id: 'u1' },
+    activity: { results: [{ date: '2026-10-09', metrics: { spend: 2.5 } }] },
   });
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
-
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as Usage;
-  expect(body.budgets).toEqual({ day: { cap: 10, spend: 8.4 } });
-});
-
-test('a max_budget without a duration is a total window', async () => {
-  const fake = await fakeLitellm({ info: { spend: 42, user_id: 'u1', max_budget: 100 } });
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
-
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as Usage;
-  expect(body.budgets).toEqual({ total: { cap: 100, spend: 42 } });
-});
-
-test('a multi-window without reported usage is not shown', async () => {
-  const fake = await fakeLitellm({
-    info: {
-      spend: 0,
-      user_id: 'u1',
-      budget_limits: [{ budget_duration: '30d', max_budget: 100 }],
+  const h = await service(
+    fake,
+    {
+      [CONFIG]: v2Config({
+        litellm: { name: 'LiteLLM DEV', baseURL: `${fake.url}/v1` },
+      }),
     },
-  });
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
+    { readCredentialKey: async (id) => (id === 'litellm' ? 'sk-db' : null) },
+  );
 
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as Usage;
-  expect(body.budgets).toBeUndefined();
+  const body = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
+  expect(body.data.ok).toBe(true);
+  expect(body.data.planLabel).toBe('LiteLLM DEV');
+  expect(body.data.usage!.windows['Today']).toEqual({ usedPercent: null, valueLabel: '$2.50' });
 });
 
-test('a key with no readable spend is not confirmed; /providers is empty', async () => {
-  const fake = await fakeLitellm({ info: {} });
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
-
-  const providers = await fetch(`${h.url}/providers?directory=/proj`, { headers: auth() });
-  expect(providers.status).toBe(200);
-  const listed = (await providers.json()) as {
-    providers: unknown[];
-    default: string | null;
-    rejected?: unknown;
-  };
-  expect(listed.providers).toEqual([]);
-  expect(listed.default).toBeNull();
-  expect(listed.rejected).toBeUndefined();
-
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
-  expect(res.status).toBe(404);
-  const body = (await res.json()) as { error: { code: string } };
-  expect(body.error.code).toBe('no_provider');
-});
-
-test('unknown provider is a fatal no_provider', async () => {
+test('the picker lists available and unavailable providers and stores a selection', async () => {
   const fake = await fakeLitellm();
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
+  const fakeTwo = await fakeLitellm({ info: { spend: 1, user_id: 'u2' }, activity: { results: [] } });
+  const selection = createMemorySelection();
+  const h = await service(
+    fake,
+    {
+      [CONFIG]: v2Config(
+        {
+          litellm: { name: 'LiteLLM DEV', baseURL: `${fake.url}/v1`, apiKey: 'sk-test' },
+          litellm_stagin: { name: 'LiteLLM', baseURL: `${fakeTwo.url}/v1`, apiKey: 'sk-staging' },
+          ghost: { name: 'Ghost', baseURL: 'https://ghost.example/v1' },
+        },
+        ['ghost'],
+      ),
+    },
+    { selection },
+  );
 
-  const res = await fetch(`${h.url}/usage?provider=nope&directory=/proj`, { headers: auth() });
-  expect(res.status).toBe(404);
-  const body = (await res.json()) as { error: { code: string } };
-  expect(body.error.code).toBe('no_provider');
+  const listRes = await fetch(`${h.url}/providers`, { headers: auth() });
+  const listed = (await listRes.json()) as {
+    selected: string | null;
+    providers: Array<{ id: string; name: string; state: string; code?: string }>;
+  };
+  expect(listed.selected).toBe('litellm');
+  expect(listed.providers.filter((p) => p.state === 'available').map((p) => p.id)).toEqual([
+    'litellm',
+    'litellm_stagin',
+  ]);
+  expect(listed.providers.find((p) => p.id === 'ghost')).toEqual({
+    id: 'ghost',
+    name: 'Ghost',
+    state: 'unavailable',
+    code: 'disabled',
+  });
+
+  const selectRes = await fetch(`${h.url}/selection`, {
+    method: 'POST',
+    headers: { ...auth(), 'content-type': 'application/json' },
+    body: JSON.stringify({ provider: 'litellm_stagin' }),
+  });
+  expect(selectRes.status).toBe(200);
+  expect(await selectRes.json()).toEqual({ selected: 'litellm_stagin' });
+  expect(await selection.read()).toBe('litellm_stagin');
+
+  const quota = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
+  expect(quota.data.planLabel).toBe('LiteLLM');
+
+  const bad = await fetch(`${h.url}/selection`, {
+    method: 'POST',
+    headers: { ...auth(), 'content-type': 'application/json' },
+    body: JSON.stringify({ provider: 'ghost' }),
+  });
+  expect(bad.status).toBe(400);
+  expect(((await bad.json()) as { error: { code: string } }).error.code).toBe('unknown_provider');
 });
 
-test('a failed activity call degrades rolling without failing the read', async () => {
+test('a stored selection that is no longer confirmed falls back to the default usable provider', async () => {
+  const fake = await fakeLitellm({
+    info: { spend: 1, user_id: 'u1' },
+    activity: { results: [] },
+  });
+  const selection: SelectionStore = {
+    read: async () => 'removed',
+    write: async () => {},
+  };
+  const h = await service(
+    fake,
+    { [CONFIG]: v1Config(fake.url, 'litellm', 'LiteLLM DEV') },
+    { selection },
+  );
+
+  const listed = (await (await fetch(`${h.url}/providers`, { headers: auth() })).json()) as {
+    selected: string | null;
+  };
+  expect(listed.selected).toBe('litellm');
+
+  const quota = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
+  expect(quota.data.planLabel).toBe('LiteLLM DEV');
+});
+
+test('spend logs give real rolling rows when the activity call is unavailable', async () => {
+  const fake = await fakeLitellm({
+    info: { spend: 60.037, user_id: null },
+    spendLogs: [
+      { startTime: '2026-10-09', spend: 5.5 },
+      { startTime: '2026-10-07', spend: 38.1 },
+      { startTime: '2026-10-05', spend: 1.2 },
+      { startTime: '2026-08-01', spend: 100 },
+      { startTime: '2026-10-10', spend: 0 },
+    ],
+  });
+  const h = await service(fake, {
+    [CONFIG]: v1Config(fake.url),
+    '/home/test/.config/openchamber/usage-history.json': JSON.stringify({
+      days: { '2026-10-09': { p: { models: [{ providerID: 'litellm', cost: 999 }] } } },
+    }),
+  });
+
+  const res = await postQuota(h.url);
+  const body = (await res.json()) as { ok: true; data: QuotaData };
+  expect(body.data.usage!.windows).toEqual({
+    Today: { usedPercent: null, valueLabel: '$5.50' },
+    'Last 7 days': { usedPercent: null, valueLabel: '$44.80' },
+    'Last 30 days': { usedPercent: null, valueLabel: '$44.80' },
+    Spend: { usedPercent: null, valueLabel: '$60.04' },
+  });
+
+  const hash = createHash('sha256').update('sk-test').digest('hex');
+  const spendCall = fake.calls.find((call) => call.startsWith('/spend/logs'))!;
+  expect(spendCall).toContain(`api_key=${hash}`);
+  expect(spendCall).toContain('start_date=2026-09-10');
+  expect(spendCall).toContain('end_date=2026-10-10');
+  const spendIndex = fake.calls.indexOf(spendCall);
+  expect(fake.auth[spendIndex]).toBe('Bearer sk-test');
+});
+
+test('a failed activity call falls back to local usage history and key spend', async () => {
   const fake = await fakeLitellm({ info: { spend: 5, user_id: 'u1' } });
   fake.setActivityStatus(403);
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
+  const history = JSON.stringify({
+    version: 1,
+    days: {
+      '2026-10-09': { p: { models: [{ providerID: 'litellm', cost: 1.25 }] } },
+      '2026-10-05': { p: { models: [{ providerID: 'litellm', cost: 2.5 }] } },
+      '2026-09-20': { p: { models: [{ providerID: 'litellm', cost: 4 }] } },
+    },
+  });
+  const h = await service(fake, {
+    [CONFIG]: v1Config(fake.url),
+    '/home/test/.config/openchamber/usage-history.json': history,
+  });
 
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
+  const res = await postQuota(h.url);
   expect(res.status).toBe(200);
-  const body = (await res.json()) as Usage;
-  expect(body.rolling).toBeUndefined();
-  expect(body.notice).toBe('Rolling spend is unavailable for this key.');
+  const body = (await res.json()) as { ok: true; data: QuotaData };
+  expect(body.data.ok).toBe(true);
+  expect(body.data.usage!.windows).toEqual({
+    'Today (local)': { usedPercent: null, valueLabel: '$1.25' },
+    'Last 7 days (local)': { usedPercent: null, valueLabel: '$3.75' },
+    'Last 30 days (local)': { usedPercent: null, valueLabel: '$7.75' },
+    Spend: { usedPercent: null, valueLabel: '$5.00' },
+  });
 });
 
-test('a key without a user_id degrades rolling without calling activity', async () => {
-  const fake = await fakeLitellm({ info: { spend: 5 } });
-  const h = await service(fake, { '/proj/opencode.json': opencodeConfig(fake.url) });
+test('a failed activity call without local history falls back to the key spend row', async () => {
+  const fake = await fakeLitellm({ info: { spend: 5, user_id: 'u1' } });
+  fake.setActivityStatus(403);
+  const h = await service(fake, { [CONFIG]: v1Config(fake.url) });
 
-  const res = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
+  const res = await postQuota(h.url);
   expect(res.status).toBe(200);
-  const body = (await res.json()) as Usage;
-  expect(body.rolling).toBeUndefined();
-  expect(body.notice).toBe('Rolling spend is unavailable for this key.');
+  const body = (await res.json()) as { ok: true; data: QuotaData };
+  expect(body.data.ok).toBe(true);
+  expect(body.data.usage!.windows).toEqual({
+    Spend: { usedPercent: null, valueLabel: '$5.00' },
+  });
+});
+
+test('a key without a user_id skips the activity call and shows its spend', async () => {
+  const fake = await fakeLitellm({ info: { spend: 60.037 } });
+  const h = await service(fake, { [CONFIG]: v1Config(fake.url) });
+
+  const body = (await (await postQuota(h.url)).json()) as { ok: true; data: QuotaData };
+  expect(body.data.usage!.windows).toEqual({
+    Spend: { usedPercent: null, valueLabel: '$60.04' },
+  });
   expect(fake.calls.some((call) => call.startsWith('/user/daily/activity'))).toBe(false);
 });
 
-test('an unreadable config is a fatal config_read_error, not "no provider"', async () => {
-  const fake = await fakeLitellm();
-  const h = await service(fake, { '/proj/opencode.json': '{ this is not json' });
-
-  const providers = await fetch(`${h.url}/providers?directory=/proj`, { headers: auth() });
-  expect(providers.status).toBe(500);
-  expect(((await providers.json()) as { error: { code: string } }).error.code).toBe('config_read_error');
-
-  const usage = await fetch(`${h.url}/usage?provider=litellm&directory=/proj`, { headers: auth() });
-  expect(usage.status).toBe(500);
-  expect(((await usage.json()) as { error: { code: string } }).error.code).toBe('config_read_error');
-});
-
-test('no config at all is an empty provider list, and /usage says no_provider', async () => {
+test('a quoted malformed quota body is a 400', async () => {
   const fake = await fakeLitellm();
   const h = await service(fake, {});
 
-  const providers = await fetch(`${h.url}/providers?directory=/proj`, { headers: auth() });
-  expect(providers.status).toBe(200);
-  expect(await providers.json()).toEqual({ providers: [], default: null });
-
-  const usage = await fetch(`${h.url}/usage?directory=/proj`, { headers: auth() });
-  expect(usage.status).toBe(404);
-  expect(((await usage.json()) as { error: { code: string } }).error.code).toBe('no_provider');
+  expect((await postQuota(h.url, 'not json')).status).toBe(400);
+  expect((await postQuota(h.url, quotaBody({ method: 'other' }))).status).toBe(400);
+  expect((await postQuota(h.url, quotaBody(), {})).status).toBe(401);
 });
 
-test("a typo'd provider name is still found, because the probe recognizes it", async () => {
+test('an unreadable config never leaks as an internal error', async () => {
   const fake = await fakeLitellm();
-  const h = await service(fake, {
-    '/proj/opencode.json': JSON.stringify({
-      provider: { litelm: { name: 'Litelm', options: { baseURL: `${fake.url}/v1`, apiKey: 'sk-test' } } },
-    }),
-  });
+  const h = await service(fake, { [CONFIG]: '{ this is not json' });
 
-  const res = await fetch(`${h.url}/providers?directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as { providers: unknown[]; default: string };
-  expect(body.default).toBe('litelm');
-  expect(body.providers).toEqual([{ id: 'litelm', name: 'Litelm' }]);
+  const quota = await postQuota(h.url);
+  expect(quota.status).toBe(200);
+  const quotaBodyParsed = (await quota.json()) as { ok: false; error: { message: string } };
+  expect(quotaBodyParsed.ok).toBe(false);
+  expect(quotaBodyParsed.error.message).toBe('The OpenCode configuration could not be read.');
+
+  const providers = await fetch(`${h.url}/providers`, { headers: auth() });
+  expect(providers.status).toBe(500);
+  expect(((await providers.json()) as { error: { code: string } }).error.code).toBe('config_read_error');
 });
 
-test('a candidate the probe rejects stays out of the list, without leaking its key or host', async () => {
+test('no config at all is no usable proxy, not a fatal error', async () => {
   const fake = await fakeLitellm();
-  const h = await service(fake, {
-    '/proj/opencode.json': JSON.stringify({
-      provider: {
-        litellm: { name: 'LiteLLM', options: { baseURL: `${fake.url}/v1`, apiKey: 'sk-test' } },
-        other: { name: 'Other proxy', options: { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'sk-other' } },
-      },
-    }),
-  });
+  const h = await service(fake, {});
 
-  const res = await fetch(`${h.url}/providers?directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as { providers: Array<{ id: string }>; rejected?: unknown };
-  expect(body.providers.map((provider) => provider.id)).toEqual(['litellm']);
-  expect(body.rejected).toBeUndefined();
-  expect(JSON.stringify(body)).not.toContain('sk-other');
-  expect(JSON.stringify(body)).not.toContain('127.0.0.1:1');
+  const listed = await fetch(`${h.url}/providers`, { headers: auth() });
+  expect(listed.status).toBe(200);
+  expect(await listed.json()).toEqual({ selected: null, providers: [] });
+
+  const quota = await postQuota(h.url);
+  const body = (await quota.json()) as { ok: true; data: QuotaData };
+  expect(body.data.ok).toBe(false);
+  expect(body.data.error).toContain('No LiteLLM provider found');
 });
 
-test('a provider added to .opencode/opencode.json is found', async () => {
+test('the project-local config is not read because quota fetches have no directory', async () => {
   const fake = await fakeLitellm();
-  const h = await service(fake, { '/proj/.opencode/opencode.json': opencodeConfig(fake.url) });
+  const h = await service(fake, { '/proj/opencode.json': v1Config(fake.url) });
 
-  const res = await fetch(`${h.url}/providers?directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as { providers: unknown[]; default: string };
-  expect(body.default).toBe('litellm');
-});
-
-test('a provider in the custom OPENCODE_CONFIG file is found', async () => {
-  const fake = await fakeLitellm();
-  const h = await service(
-    fake,
-    { '/custom/cfg.json': opencodeConfig(fake.url) },
-    { vars: { OPENCODE_CONFIG: '/custom/cfg.json' } },
-  );
-
-  const res = await fetch(`${h.url}/providers?directory=/proj`, { headers: auth() });
-  const body = (await res.json()) as { providers: unknown[]; default: string };
-  expect(body.default).toBe('litellm');
+  const listed = (await (await fetch(`${h.url}/providers`, { headers: auth() })).json()) as {
+    selected: string | null;
+    providers: unknown[];
+  };
+  expect(listed.providers).toEqual([]);
 });

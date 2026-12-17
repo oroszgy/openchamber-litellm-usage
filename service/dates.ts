@@ -4,7 +4,7 @@
  * Pure and ambient-clock free: every function takes the instant or the zone it
  * needs, so the bucketing is testable across DST boundaries and local midnight.
  */
-import type { Rolling } from '../shared/wire.ts';
+import type { Rolling } from './litellm.ts';
 
 export type DailyBucket = { date: string; spend: number };
 

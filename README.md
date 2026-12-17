@@ -1,50 +1,62 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="icon-dark.svg"><img src="icon.svg" alt="" width="32" height="32"></picture> LiteLLM Usage for OpenChamber
 
 An [OpenChamber](https://openchamber.dev) extension that shows your self-hosted
-[LiteLLM](https://docs.litellm.ai) proxy's spend inside the chat's **Work
-Status** panel — the same panel that lists Context, Project, Usage, Turn stats,
-MCP and other sections. One section, no rail panel, no toolbar icon.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/litellm-usage-dark.png">
-  <img src="docs/images/litellm-usage-light.png" alt="The LiteLLM Usage section in the Work Status panel, showing today, the last 7 days and the last 30 days." width="340">
-</picture>
+[LiteLLM](https://docs.litellm.ai) proxy's spend **inside OpenChamber's native
+Usage section** — the same section that shows OpenCode Go, OpenRouter and the
+other providers, in Work Status and on the full Usage page. It also adds a
+**LiteLLM Usage** extension page (Sidebar → Extension pages) to choose which
+LiteLLM proxy is shown.
 
 ## Features
 
+- **Native figures** — a **LiteLLM Usage** provider card in OpenChamber's Usage
+  section, with the host's own rows, typography, spacing, indentation, status
+  colours, reset text and 50% / 80% tones.
 - **Rolling spend** — today, the last 7 days and the last 30 days, each totalled
-  over your local calendar days.
-- **Quota usage** — when the key has its own budget windows, each matching row
-  also shows the percentage used and the window's spend and cap, e.g.
-  `Today  $8.40 of $10.00  84%`. The 50% / 80% tone matches OpenChamber's own
-  Usage section.
-- **Pick your proxy** — when more than one LiteLLM target is discovered, a
-  select beside the section title chooses the one to monitor. The choice is
-  remembered.
+  over your local calendar days, shown as native `valueLabel` amounts.
+- **Key budget windows** — when the key has its own budget window, its row shows
+  the percentage used (no spend/cap detail) and, when the proxy reports it, the
+  reset time, e.g. `Last 7 days  Mon 01:00  4%`.
+- **Rolling fallback** — if the key cannot read `/user/daily/activity` (no
+  `user_id`, route forbidden, or a service-account key blocked from user
+  analytics), daily totals come from LiteLLM's `/spend/logs` for the key, plus a
+  `Spend` row with the key's cumulative `spend` from `/key/info`. If
+  `/spend/logs` is also unavailable, `Today (local)`, `Last 7 days (local)` and
+  `Last 30 days (local)` are approximated from OpenChamber's local
+  `usage-history.json` (OpenCode usage on this machine, not LiteLLM's totals
+  across clients).
+- **Pick your proxy** — the **LiteLLM Usage** extension page lists enabled,
+  confirmed LiteLLM targets; disabled and unconfirmed candidates stay visible
+  muted with their reason. The selection is remembered in the service's data
+  dir.
 - **Zero configuration** — the proxy's URL and key are read from the OpenCode
-  provider you already use, so there is nothing to paste.
-- **Read-only** — the extension only ever reads; it never writes to LiteLLM.
+  provider you already use, including OpenCode 2's credential store, so there is
+  nothing to paste.
+- **Read-only** — the extension only ever reads LiteLLM; it never writes to it.
+  Its only local write is the selected proxy id.
 
-> **Key windows only.** The section shows the key's own daily/weekly/monthly
-> budget windows. Team and member budgets, remaining budget, reset dates, soft
-> budgets and per-model or TPM/RPM limits are not shown.
+> **Key windows only.** The card shows rolling spend and the key's own
+> daily/weekly/monthly/total budget windows. Team and member budgets, remaining
+> budget, soft budgets, per-model or TPM/RPM limits are not shown.
 
 ## Install
 
-The extension needs OpenChamber **2.0 or newer**. In OpenChamber, open
-**Settings → Extensions**, paste this repository's URL into **Folder, ZIP, or
-URL**, and choose **Add**:
+The extension needs OpenChamber **2.10.1 or newer** (it uses the host's Usage
+provider role). In OpenChamber, open **Settings → Extensions**, paste this
+repository's URL into **Folder, ZIP, or URL**, and choose **Add**:
 
 ```
 https://github.com/oroszgy/openchamber-litellm-usage
 ```
 
-Approve the extension and **allow its local service**. A **LiteLLM Usage**
-section then joins Work Status. Installed from a git URL, the extension updates
-itself: when the version bumps, the card offers **Update**. Add a release tag to
-the URL to pin one, for example `#v0.4.0`.
+Approve the extension and **allow its local service**. A **LiteLLM Usage** card
+then joins the native **Usage** section (make sure that section is enabled and
+expanded in Work Status), and **LiteLLM Usage** appears under **Extension
+pages**. Installed from a git URL, the extension updates itself: when the
+version bumps, the card offers **Update**. Add a release tag to the URL to pin
+one, for example `#v0.5.0`.
 
-The built bundles (`status/main.js`, `service/main.js`) ship in the repository,
+The built bundles (`service/main.js`, `page/main.js`) ship in the repository,
 because OpenChamber never compiles an extension. To run a checkout instead, build
 it and install the folder — see [Development](#development).
 
@@ -53,68 +65,101 @@ it and install the folder — see [Development](#development).
 There is no credential form. The extension reads the proxy **base URL** and
 **virtual key** from OpenCode's own configuration, so a user who already calls
 the proxy from OpenCode — including one added through OpenChamber's provider UI —
-gets the section working with no new input.
+gets the Usage card working with no new input.
 
-- It scans OpenCode's config as `.json` **and** `.jsonc`, in OpenCode's own
-  precedence — the global `~/.config/opencode/opencode.json(c)` (or
-  `$OPENCODE_CONFIG_DIR`), then the project's `opencode.json(c)` and
-  `.opencode/opencode.json(c)`, then `$OPENCODE_CONFIG` (else OpenChamber's
-  managed copy). The same provider id in a later source wins.
-- A **candidate** is any provider with a `baseURL`, whatever its name. Its URL is
-  that `baseURL` with a trailing `/v1` removed (the management root); its key is
-  the entry's inline `apiKey` — with `{env:NAME}` and `{file:path}` references
-  resolved — falling back to OpenCode's credential store
-  `~/.local/share/opencode/auth.json`.
-- A candidate is used only if a **probe** (`GET /key/info`) confirms it is a
-  LiteLLM proxy. The name is not trusted: a provider typo'd as `litelm` is still
-  found. Unconfirmed candidates stay out of the section; the service logs why.
-- With several confirmed candidates, pick one in the select beside the section
-  title (on a host that advertises header controls; older hosts use the
-  default). With one, it is used directly. With none, the section points at
-  OpenCode's provider config.
-
-A virtual key reads only itself, which is all this extension needs; no master key
-is involved.
+- **Config layers.** Quota fetches carry no project directory, so discovery reads
+  OpenCode's user-level config as `.json` and `.jsonc`: the global
+  `~/.config/opencode/opencode.json(c)` (or `$OPENCODE_CONFIG_DIR`) and then
+  `$OPENCODE_CONFIG` (else OpenChamber's managed copy). The same provider id in
+  a later source wins.
+- **Keys.** A candidate's key is its inline `apiKey` in `options` (v1) or
+  `settings` (v2), with `{env:NAME}` and `{file:path}` references resolved; then
+  OpenCode's `auth.json` entry `<id>.key`; then OpenCode 2's credential store
+  `~/.local/share/opencode/opencode.db` (`credential` table, active
+  `{type:"key"}` value), read read-only.
+- **Disabled providers.** A provider listed in OpenCode's `disabled_providers`
+  is excluded before probing.
+- **Probe.** A candidate is used only if `GET <management-root>/key/info`
+  confirms it is a LiteLLM proxy. Unconfirmed candidates stay out of the native
+  card; the picker page lists them muted with the reason (`no API key`, `key
+  rejected`, `could not be reached`, …) and the service logs why. A proxy that
+  answers `/key/info` but restricts it (for example a key limited to the LLM
+  routes) reads as `key rejected`.
+- **Selection.** The picker page stores the chosen provider id in the service's
+  `OPENCHAMBER_SERVICE_DATA_DIR/selection.json`. If it is absent or no longer
+  usable, the service uses the usable provider whose id is closest to `litellm`.
+  With no usable provider, the native card shows the error and the reasons.
 
 ## How spend is read
 
 - **Rolling spend** comes from `GET /user/daily/activity`, bucketed in the
   service over local calendar days. The endpoint pages at roughly 15 days and
   can split one day across pages, so the service reads every page and sums the
-  buckets by date.
+  buckets by date. When that endpoint is unavailable (including service-account
+  keys LiteLLM blocks from user analytics), the service reads
+  `GET /spend/logs?api_key=<sha256>&start_date=…&end_date=…`, whose daily rows
+  are LiteLLM's own spend for the key.
 - **Quota usage** comes from the key's own `GET /key/info`: the legacy
   `max_budget` + `budget_duration` window, and the multi-window `budget_limits`
-  paired with `budget_limits_usage`. `24h`/`1d` maps to today, `7d` to the last
-  7 days, `30d`/`1mo` to the last 30 days. A `max_budget` with no duration is a
-  separate `Total` row. Other durations, such as 5 hours, are not shown.
+  paired with `budget_limits_usage`. `24h`/`1d` maps to Today, `7d` to Last 7
+  days, `30d`/`1mo` to Last 30 days. A `max_budget` with no duration is a
+  separate `Total` row. Other durations, such as 5 hours, are not shown. When
+  both forms cover a period, the tighter window wins.
+- **Reset times** come from `budget_limits[].reset_at` and, for a legacy single
+  budget, `info.budget_reset_at`, passed to the host as native `resetAt`.
+- When LiteLLM rolling activity and `/spend/logs` are both unavailable and no
+  budget window exists, the service reads
+  `~/.config/openchamber/usage-history.json` and sums the selected provider's
+  model costs for today and the trailing 7/30 days as `(local)` rows; the key's
+  `info.spend` is shown as a `Spend` row. If the history has no entry for the
+  provider, only `Spend` is shown.
 - The key's `total_spend` is never read: LiteLLM does not backfill it, and it
   can disagree with the key's own `spend`.
+- The service answers the host's `POST /quota` (`usage.read`) with native windows
+  keyed `Today`, `Last 7 days`, `Last 30 days` and `Total`; `planLabel` carries
+  the selected proxy's configured name. Work Status rows carry no proxy name —
+  the Usage page header shows `Plan: <name>`; the picker page shows the current
+  choice.
 
 ## Security
 
-- **The key stays with the service, not the page.** The sandboxed section never
-  receives the proxy key. A host-spawned local service reads the config, attaches
-  the key to each LiteLLM request, and returns only normalised figures.
+- **The key stays with the service, not the page.** The sandboxed extension page
+  never receives the proxy key. A host-spawned local service reads the config and
+  credentials, attaches the key to each LiteLLM request, and returns only
+  normalised figures.
 - **The service is local.** It binds loopback and requires the host-issued bearer
   on **every** route (including `/health`), so nothing else on the machine can
   use it as an open relay.
-- **It reads another application's credential file at rest** — OpenCode's config,
-  or `auth.json` for a key kept out of the config. This does not widen the local
-  trust boundary: any process running as you can already read those files.
-- **Read-only.** The extension makes no LiteLLM writes.
+- **It reads another application's credential files at rest** — OpenCode's
+  config, `auth.json`, and OpenCode 2's SQLite credential table. This does not
+  widen the local trust boundary: any process running as you can already read
+  those files. The database is opened read-only.
+- **Read-only toward LiteLLM.** The extension makes no LiteLLM writes.
 
 ## Limitations
 
 - **Key windows only.** A key governed by a team or member budget shows its own
   spend and windows, but not the binding team/member quota.
-- **One key at a time.** The picker chooses one proxy; it does not aggregate
-  several.
-- **No reset dates or remaining budget.** The section shows spend and used
-  percentage, not when a window resets or how much is left.
-- **Read on demand.** The section reads when it is shown and expanded, and
-  refreshes when the session or project changes; it does not poll on a timer and
-  has no manual refresh button.
-- **No history.** Only today, the last 7 days and the last 30 days are shown.
+- **One selected proxy at a time.** The native Usage card shows one LiteLLM target
+  (chosen on the picker page); it does not aggregate several. `disabled_providers`
+  is honored, so a disabled proxy does not appear as usable.
+- **User-level config only.** Quota fetches carry no project directory, so
+  project-local `opencode.json` providers are not read.
+- **Work Status row names stay generic.** The native card is always named
+  `LiteLLM Usage`; the active proxy appears in the Usage page `planLabel` and on
+  the picker page, not on Work Status rows.
+- **Read on demand.** The host refreshes the card on its own Usage refresh
+  cadence; the extension does not poll on a timer.
+- **No history.** Only today, the last 7 days, the last 30 days and key windows
+  are shown.
+- **Route-restricted keys.** A key that LiteLLM does not allow to call
+  `/key/info` (for example one limited to LLM routes) cannot be read and shows as
+  `key rejected`.
+- **Local fallback is approximate.** `(local)` rows come from OpenChamber's own
+  usage history for this machine and provider; they are not LiteLLM's totals
+  across clients. Real rolling rows use `/user/daily/activity` (needs a
+  user-bound key) or `/spend/logs` (must be allowed for the key; LiteLLM rejects
+  `/user/daily/activity` for service-account keys).
 
 ## Development
 
@@ -125,19 +170,19 @@ generate them.
 
 ```sh
 bun install
-bun run build    # regenerates the committed status/main.js and service/main.js
+bun run build    # regenerates the committed service/main.js and page/main.js
 bun run check    # typecheck + build + tests
 bun test
 ```
 
-The two bundles are generated by `bun run build` and committed, so the extension
+The bundles are generated by `bun run build` and committed, so the extension
 installs straight from the repository URL. A source change must regenerate and
 commit them; never hand-edit them. To iterate, point **Settings → Extensions** at
-this folder once, then rebuild and reload the section after each change.
+this folder once, then rebuild and reload.
 
-The local service is a **long-lived process**, so reloading the section does not
+The local service is a **long-lived process**, so reloading the page does not
 reload it. After a change under `service/`, rebuild and then disable and re-enable
-the extension (or restart OpenChamber); otherwise the section keeps talking to the
+the extension (or restart OpenChamber); otherwise the card keeps talking to the
 old service.
 
 ## License

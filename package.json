@@ -1,8 +1,8 @@
 {
   "name": "litellm-usage",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": false,
-  "description": "OpenChamber Work Status section showing a self-hosted LiteLLM proxy's spend.",
+  "description": "OpenChamber extension adding a self-hosted LiteLLM proxy's spend to the native Usage section.",
   "license": "MIT",
   "type": "module",
   "packageManager": "bun@1.4.0",
@@ -25,17 +25,17 @@
     "extension"
   ],
   "scripts": {
-    "build": "bun run build:status && bun run build:service",
-    "build:status": "openchamber-guest-bundle status/main.ts status/main.js",
+    "build": "bun run build:service && bun run build:page",
     "build:service": "openchamber-guest-bundle --node service/main.ts service/main.js",
     "typecheck": "tsc --noEmit",
     "check": "bun run typecheck && bun run build && bun test",
-    "check:bundles": "bun run build && git diff --exit-code -- status/main.js service/main.js",
-    "test": "bun test"
+    "check:bundles": "bun run build && git diff --exit-code -- service/main.js page/main.js",
+    "test": "bun test",
+    "build:page": "openchamber-guest-bundle page/main.ts page/main.js"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "20.14.6",
-    "@openchamber/sdk": "2.1.1",
+    "@openchamber/sdk": "2.10.1",
     "@types/bun": "1.4.2",
     "happy-dom": "20.14.6",
     "typescript": "5.9.3"
@@ -43,7 +43,7 @@
   "openchamber": {
     "apiVersion": 1,
     "engines": {
-      "openchamber": ">=2.0.0"
+      "openchamber": ">=2.10.1"
     },
     "contributes": {
       "panel": {
@@ -51,14 +51,17 @@
         "name": "LiteLLM Usage",
         "icon": "icon.svg"
       },
-      "statusSection": {
-        "entry": "status/index.html",
-        "title": "LiteLLM Usage",
-        "height": 84
-      },
       "service": {
         "entry": "service/main.js",
-        "runtime": "host"
+        "runtime": "host",
+        "provides": ["quota"]
+      },
+      "page": {
+        "entry": "page/index.html",
+        "title": "LiteLLM Usage"
+      },
+      "quota": {
+        "providers": []
       }
     }
   }

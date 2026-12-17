@@ -9,19 +9,22 @@
  *
  * 1. global `<config-dir>/opencode.json(c)`, `$OPENCODE_CONFIG_DIR` else
  *    `$XDG_CONFIG_HOME/opencode`;
- * 2. the project's `opencode.json(c)` then `.opencode/opencode.json(c)`;
+ * 2. the project's `opencode.json(c)` then `.opencode/opencode.json(c)` (only
+ *    when a directory is supplied — quota fetches supply none);
  * 3. the custom config `$OPENCODE_CONFIG`, else OpenChamber's managed
  *    `~/.config/openchamber/opencode.managed.json(c)`.
  *
  * A provider's key is its inline `options.apiKey` (or `settings.apiKey`), with
  * OpenCode's `{env:}`/`{file:}` references resolved, else `auth.json`'s
- * `<id>.key`.
+ * `<id>.key`, else OpenCode 2's credential store (`opencode.db`, read via the
+ * injected `readCredentialKey`). Providers listed in `disabled_providers` are
+ * marked disabled so discovery can exclude them before probing.
  */
 import { dirname, isAbsolute, join } from 'node:path';
 import { parseJsonc } from './jsonc.ts';
 
 /** A provider entry that names a base URL: it might be a LiteLLM proxy. */
-export type Candidate = { id: string; name: string; host: string; key: string | null };
+export type Candidate = { id: string; name: string; host: string; key: string | null; disabled: boolean };
 
 /** An OpenCode config file exists but cannot be read: a fatal, explicit state. */
 export class ConfigReadError extends Error {
@@ -41,6 +44,8 @@ export type ConfigEnv = {
 
 export type ConfigDeps = {
   readText: (path: string) => Promise<string | null>;
+  /** Read-only fallback for OpenCode 2's credential store. */
+  readCredentialKey?: ((providerId: string) => Promise<string | null>) | undefined;
   env: ConfigEnv;
 };
 
@@ -52,6 +57,7 @@ type ProviderEntry = {
 type RawConfig = {
   provider?: Record<string, ProviderEntry>;
   providers?: Record<string, ProviderEntry>;
+  disabled_providers?: unknown;
 };
 
 /** The management root: the base URL with any trailing `/v1` removed. */
@@ -87,6 +93,7 @@ export async function readCandidates(directory: string | null, deps: ConfigDeps)
   }
 
   const merged: Record<string, ProviderEntry> = {};
+  const disabled = new Set<string>();
   for (const path of layers) {
     const text = await deps.readText(path);
     if (text === null) continue;
@@ -96,6 +103,11 @@ export async function readCandidates(directory: string | null, deps: ConfigDeps)
     } catch {
       // Present but unparseable: never mistake it for "no providers configured".
       throw new ConfigReadError(path);
+    }
+    if (Array.isArray(config.disabled_providers)) {
+      for (const id of config.disabled_providers) {
+        if (typeof id === 'string' && id.length > 0) disabled.add(id);
+      }
     }
     const entries = { ...config.provider, ...config.providers };
     const baseDir = dirname(path);
@@ -112,14 +124,32 @@ export async function readCandidates(directory: string | null, deps: ConfigDeps)
   for (const [id, entry] of Object.entries(merged)) {
     const baseURL = entry.options?.baseURL;
     if (!baseURL) continue;
+    const key =
+      entry.options?.apiKey ??
+      authKeys[id] ??
+      (await readCredentialKey(deps.readCredentialKey, id)) ??
+      null;
     candidates.push({
       id,
       name: entry.name ?? id,
       host: managementRoot(baseURL),
-      key: entry.options?.apiKey ?? authKeys[id] ?? null,
+      key,
+      disabled: disabled.has(id),
     });
   }
   return candidates;
+}
+
+async function readCredentialKey(
+  reader: ConfigDeps['readCredentialKey'],
+  providerId: string,
+): Promise<string | null> {
+  if (!reader) return null;
+  try {
+    return await reader(providerId);
+  } catch {
+    return null;
+  }
 }
 
 /** The candidate whose id is closest to `litellm`, or `null` when there are none. */

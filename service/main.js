@@ -1,8 +1,196 @@
 // service/main.ts
-import { readFile } from "node:fs/promises";
+import { readFile as readFile2 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
-
+// node_modules/@openchamber/sdk/dist/scrollbar-style.js
+var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
+var GUEST_SCROLLBAR_CSS = `
+:root {
+  /* Quiet at rest like the app's own thumbs; hover gives a clear grab target. */
+  --oc-scrollbar-thumb: color-mix(in srgb, var(--oc-muted, currentColor) 18%, transparent);
+  --oc-scrollbar-thumb-hover: color-mix(in srgb, var(--oc-muted, currentColor) 36%, transparent);
+  scrollbar-gutter: stable;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+:hover, [${GUEST_SCROLLING_ATTRIBUTE}] {
+  scrollbar-color: var(--oc-scrollbar-thumb) transparent;
+}
+/* Chromium's standard scrollbar properties otherwise override its pseudo-elements. */
+@supports selector(::-webkit-scrollbar) {
+  *, :hover, [${GUEST_SCROLLING_ATTRIBUTE}] { scrollbar-width: auto; scrollbar-color: auto; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; background: transparent; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+    min-width: 24px;
+    min-height: 24px;
+  }
+  :hover::-webkit-scrollbar-thumb, [${GUEST_SCROLLING_ATTRIBUTE}]::-webkit-scrollbar-thumb { background: var(--oc-scrollbar-thumb); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--oc-scrollbar-thumb-hover); }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+}
+@media (forced-colors: active) {
+  *, :hover, [${GUEST_SCROLLING_ATTRIBUTE}] { scrollbar-color: auto; }
+  ::-webkit-scrollbar-thumb, ::-webkit-scrollbar-thumb:hover { background: CanvasText; }
+}
+`;
+function installGuestScrollbarActivity(doc) {
+  const root = doc.documentElement;
+  if (root.hasAttribute("data-oc-scrollbar-activity"))
+    return;
+  root.setAttribute("data-oc-scrollbar-activity", "");
+  const timers = new WeakMap;
+  doc.addEventListener("scroll", (event) => {
+    const target = event.target === doc ? root : event.target;
+    if (!(target instanceof Element))
+      return;
+    if (!target.hasAttribute("data-oc-scrolling"))
+      target.setAttribute("data-oc-scrolling", "");
+    const pending = timers.get(target);
+    if (pending !== undefined)
+      clearTimeout(pending);
+    timers.set(target, setTimeout(() => {
+      timers.delete(target);
+      target.removeAttribute("data-oc-scrolling");
+    }, 1000));
+  }, { capture: true, passive: true });
+}
+var GUEST_SCROLLBAR_SCRIPT = `(${installGuestScrollbarActivity.toString()})(document);`;
+// node_modules/@openchamber/sdk/dist/manifest.js
+var GUEST_PROVIDER_LOGO_BYTES_MAX = 1024 * 1024;
+var TRACKER_URL_TOKENS = ["{id}", "{segment}", "{segments+}"];
+var TRACKER_URL_TOKEN_SET = new Set(TRACKER_URL_TOKENS);
+// node_modules/@openchamber/sdk/dist/session-events.js
+var GUEST_SESSION_EVENT_TYPES = [
+  "turn-finished",
+  "turn-failed",
+  "permission-asked",
+  "question-asked",
+  "turn-started",
+  "session-created",
+  "session-archived",
+  "session-deleted"
+];
+var SESSION_EVENTS_IDLE_MS = 10 * 60000;
+var EVENT_TYPES = new Set(GUEST_SESSION_EVENT_TYPES);
+// node_modules/@openchamber/sdk/dist/service-host.js
+var SERVICE_SCHEDULE_IDLE_MS = 10 * 60000;
+var MENTIONS_IDLE_MS = 10 * 60000;
+// node_modules/@openchamber/sdk/dist/file-editor.js
+var patternExpressions = new Map;
+// node_modules/@openchamber/sdk/dist/contract.js
+var GUEST_FILE_STAT_KINDS = ["file", "directory", "other", "missing"];
+var GUEST_GENERATE_LATE_KEEP_MS = 60 * 60000;
+var HOST_REQUEST_ERROR_CODES = [
+  "HOST_UNAVAILABLE",
+  "HOST_TIMEOUT",
+  "HOST_REJECTED",
+  "DISCONNECTED",
+  "DISABLED",
+  "BAD_PATH",
+  "NO_INTEGRATION",
+  "NO_SERVICE",
+  "SERVICE_FAILED",
+  "REQUEST_FAILED",
+  "RESPONSE_TOO_LARGE",
+  "NO_SESSION",
+  "SESSION_BUSY",
+  "NOT_GRANTED",
+  "NO_DIRECTORY",
+  "NOT_FOUND",
+  "FILE_TOO_LARGE",
+  "DENIED",
+  "NO_MODEL",
+  "MODEL_FAILED",
+  "UNSUPPORTED"
+];
+var SERVICE_STATUS_VALUES = ["stopped", "starting", "ready", "failed"];
+var hostRequestErrorCodeSet = new Set(HOST_REQUEST_ERROR_CODES);
+var serviceStatusSet = new Set(SERVICE_STATUS_VALUES);
+var fileStatKindSet = new Set(GUEST_FILE_STAT_KINDS);
+var HOST_PUSH_TYPES = new Set([
+  "workspace",
+  "shells",
+  "knowledge",
+  "ready",
+  "directory",
+  "session",
+  "connection",
+  "settings",
+  "session-lifecycle",
+  "item",
+  "resolve",
+  "action",
+  "service-event",
+  "status-control-event",
+  "popover-closed",
+  "file-open",
+  "file-snapshot",
+  "file-saved",
+  "generate-late",
+  "microphone-audio",
+  "microphone-ended"
+]);
+// node_modules/@openchamber/sdk/dist/service-providers.js
+var BROWSER_CONTROL_ACTIONS = [
+  "browser.open",
+  "browser.snapshot",
+  "browser.click",
+  "browser.type",
+  "browser.select",
+  "browser.scroll",
+  "browser.back",
+  "browser.forward",
+  "browser.inspect",
+  "browser.capture",
+  "browser.resize",
+  "browser.close"
+];
+var BROWSER_PROVIDER_IDLE_MS = 10 * 60000;
+var CONTROL_ACTIONS = new Set(BROWSER_CONTROL_ACTIONS);
+var SOURCE_CONTROL_PROVIDER_IDLE_MS = 10 * 60000;
+var NOTIFICATIONS_PROVIDER_IDLE_MS = 10 * 60000;
+var TRACKER_PROVIDER_IDLE_MS = 10 * 60000;
+var QUOTA_PROVIDER_WIRE_VERSION = 1;
+var QUOTA_PROVIDER_METHODS = ["usage.read"];
+var QUOTA_PROVIDER_IDLE_MS = 10 * 60000;
+var isQuotaProviderMethod = (value) => QUOTA_PROVIDER_METHODS.some((method) => method === value);
+var readQuotaProviderRequest = (body) => {
+  let wire;
+  try {
+    const parsed = JSON.parse(body);
+    if (Object(parsed) !== parsed || parsed === null)
+      return null;
+    wire = parsed;
+  } catch {
+    return null;
+  }
+  const { v, requestId, method, provider, input } = wire;
+  if (v !== QUOTA_PROVIDER_WIRE_VERSION)
+    return null;
+  if (String(requestId) !== requestId || requestId.length === 0)
+    return null;
+  if (String(provider) !== provider || provider.length === 0)
+    return null;
+  if (String(method) !== method || !isQuotaProviderMethod(method))
+    return null;
+  if (Object(input) !== input || input === null || input === undefined || Array.isArray(input))
+    return null;
+  const { credentials } = input;
+  if (Object(credentials) !== credentials || credentials === null || Array.isArray(credentials))
+    return null;
+  if (Object.values(Object(credentials)).some((credential) => Object(credential) !== credential || credential === null || Array.isArray(credential)))
+    return null;
+  return { v: QUOTA_PROVIDER_WIRE_VERSION, requestId, method, provider, input: { credentials } };
+};
+// node_modules/@openchamber/sdk/dist/service-surface.js
+var SURFACE_CONTROLLERS = ["none", "agent", "user"];
+var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
 // service/config.ts
 import { dirname, isAbsolute, join } from "node:path";
 
@@ -80,6 +268,7 @@ async function readCandidates(directory, deps) {
     layers.push(`${env.home}/.config/openchamber/opencode.managed.jsonc`, `${env.home}/.config/openchamber/opencode.managed.json`);
   }
   const merged = {};
+  const disabled = new Set;
   for (const path of layers) {
     const text = await deps.readText(path);
     if (text === null)
@@ -89,6 +278,12 @@ async function readCandidates(directory, deps) {
       config = parseJsonc(text);
     } catch {
       throw new ConfigReadError(path);
+    }
+    if (Array.isArray(config.disabled_providers)) {
+      for (const id of config.disabled_providers) {
+        if (typeof id === "string" && id.length > 0)
+          disabled.add(id);
+      }
     }
     const entries = { ...config.provider, ...config.providers };
     const baseDir = dirname(path);
@@ -104,14 +299,25 @@ async function readCandidates(directory, deps) {
     const baseURL = entry.options?.baseURL;
     if (!baseURL)
       continue;
+    const key = entry.options?.apiKey ?? authKeys[id] ?? await readCredentialKey(deps.readCredentialKey, id) ?? null;
     candidates.push({
       id,
       name: entry.name ?? id,
       host: managementRoot(baseURL),
-      key: entry.options?.apiKey ?? authKeys[id] ?? null
+      key,
+      disabled: disabled.has(id)
     });
   }
   return candidates;
+}
+async function readCredentialKey(reader, providerId) {
+  if (!reader)
+    return null;
+  try {
+    return await reader(providerId);
+  } catch {
+    return null;
+  }
 }
 function defaultProviderId(ids) {
   let best = null;
@@ -229,7 +435,7 @@ function readBudgets(info, spend) {
     const duration = typeof info.budget_duration === "string" ? info.budget_duration.trim() : "";
     const period = duration.length > 0 ? periodFor(duration) : "total";
     if (period)
-      keepTighter(budgets, period, { cap: legacyCap, spend });
+      keepTighter(budgets, period, budgetWindow(info, "budget_reset_at", { cap: legacyCap, spend }));
   }
   const limits = info.budget_limits;
   const usage = info.budget_limits_usage;
@@ -250,10 +456,29 @@ function readBudgets(info, spend) {
       const windowSpend = numberAt(usageEntry, "current_spend");
       if (windowSpend === undefined)
         continue;
-      keepTighter(budgets, period, { cap, spend: windowSpend });
+      keepTighter(budgets, period, budgetWindow(record, "reset_at", { cap, spend: windowSpend }));
     }
   }
   return Object.keys(budgets).length > 0 ? budgets : undefined;
+}
+function budgetWindow(source, key, window2) {
+  const resetAt = timestampAt(source, key);
+  return resetAt === undefined ? window2 : { ...window2, resetAt };
+}
+function timestampAt(source, key) {
+  const raw = source[key];
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0)
+      return;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) && ms >= 0 && Number.isSafeInteger(ms) ? ms : undefined;
+  }
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    const ms = Math.round(raw > 1000000000000 ? raw : raw * 1000);
+    return Number.isSafeInteger(ms) && ms >= 0 ? ms : undefined;
+  }
+  return;
 }
 function periodFor(duration) {
   switch (duration.toLowerCase()) {
@@ -278,10 +503,49 @@ function keepTighter(budgets, period, candidate) {
   if (!current || ratio(candidate) > ratio(current))
     budgets[period] = candidate;
 }
-function ratio(window) {
-  if (window.cap <= 0)
-    return window.spend > 0 ? Number.POSITIVE_INFINITY : 0;
-  return window.spend / window.cap;
+function ratio(window2) {
+  if (window2.cap <= 0)
+    return window2.spend > 0 ? Number.POSITIVE_INFINITY : 0;
+  return window2.spend / window2.cap;
+}
+async function readSpendLogs(fetchImpl, target, startDate, endDate) {
+  const apiKey = createHash("sha256").update(target.key).digest("hex");
+  const query = new URLSearchParams({
+    api_key: apiKey,
+    start_date: startDate,
+    end_date: endDate
+  });
+  let response;
+  try {
+    response = await fetchImpl(`${target.host}/spend/logs?${query.toString()}`, {
+      headers: { authorization: `Bearer ${target.key}` }
+    });
+  } catch {
+    return null;
+  }
+  if (!response.ok)
+    return null;
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(body))
+    return null;
+  const buckets = [];
+  for (const entry of body) {
+    if (entry === null || typeof entry !== "object")
+      continue;
+    const start = entry.startTime;
+    const spend = entry.spend;
+    if (typeof start !== "string" || typeof spend !== "number" || !Number.isFinite(spend))
+      continue;
+    const date = start.slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date))
+      buckets.push({ date, spend });
+  }
+  return buckets;
 }
 async function readDailyActivity(fetchImpl, target, startDate, endDate, timezoneOffsetMinutes) {
   const apiKey = createHash("sha256").update(target.key).digest("hex");
@@ -353,11 +617,16 @@ function createDiscovery(deps) {
   return async function discover(directory) {
     const candidates = await readCandidates(directory, deps);
     const at = now();
-    const probed = await Promise.all(candidates.map(async (candidate) => ({ candidate, result: await probe(candidate, at) })));
+    const probed = await Promise.all(candidates.map(async (candidate) => ({
+      candidate,
+      result: candidate.disabled ? null : await probe(candidate, at)
+    })));
     const confirmed = [];
-    const unconfirmed = [];
+    const unavailable = [];
     for (const { candidate, result } of probed) {
-      if (result.ok && candidate.key !== null) {
+      if (result === null) {
+        unavailable.push({ id: candidate.id, name: candidate.name, host: candidate.host, code: "disabled" });
+      } else if (result.ok && candidate.key !== null) {
         confirmed.push({
           id: candidate.id,
           name: candidate.name,
@@ -366,7 +635,7 @@ function createDiscovery(deps) {
           info: result
         });
       } else {
-        unconfirmed.push({
+        unavailable.push({
           id: candidate.id,
           name: candidate.name,
           host: candidate.host,
@@ -374,7 +643,7 @@ function createDiscovery(deps) {
         });
       }
     }
-    return { confirmed, unconfirmed };
+    return { confirmed, unavailable };
   };
 }
 
@@ -430,87 +699,430 @@ function round(value) {
   return Math.round(value * 1e6) / 1e6;
 }
 
+// service/local-usage.ts
+function readLocalRolling(text, providerId, today) {
+  if (!text)
+    return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || parsed.days === null || typeof parsed.days !== "object") {
+    return null;
+  }
+  const byDate = new Map;
+  let found = false;
+  for (const [date, projects] of Object.entries(parsed.days)) {
+    if (projects === null || typeof projects !== "object")
+      continue;
+    let total = 0;
+    for (const project of Object.values(projects)) {
+      if (project === null || typeof project !== "object" || !Array.isArray(project.models))
+        continue;
+      for (const model of project.models) {
+        if (model === null || typeof model !== "object" || model.providerID !== providerId)
+          continue;
+        found = true;
+        if (typeof model.cost === "number" && Number.isFinite(model.cost))
+          total += model.cost;
+      }
+    }
+    byDate.set(date, (byDate.get(date) ?? 0) + total);
+  }
+  if (!found)
+    return null;
+  const weekStart = shiftDate(today, -6);
+  const monthStart = shiftDate(today, -29);
+  let day = 0;
+  let week = 0;
+  let month = 0;
+  for (const [date, cost] of byDate) {
+    if (date === today)
+      day += cost;
+    if (date >= weekStart && date <= today)
+      week += cost;
+    if (date >= monthStart && date <= today)
+      month += cost;
+  }
+  return { day, week, month };
+}
+
+// service/quota.ts
+var PERIODS = [
+  { key: "day", label: "Today" },
+  { key: "week", label: "Last 7 days" },
+  { key: "month", label: "Last 30 days" }
+];
+var LABEL_MAX = 128;
+var ERROR_MAX = 2000;
+function buildQuotaData(targetName, usage) {
+  const windows = {};
+  for (const period of PERIODS) {
+    const budget = usage.budgets?.[period.key];
+    if (budget) {
+      windows[period.label] = budgetWindow2(budget);
+    } else if (usage.rolling) {
+      windows[period.label] = { usedPercent: null, valueLabel: formatUsd(usage.rolling[period.key]) };
+    }
+  }
+  if (usage.budgets?.total)
+    windows.Total = budgetWindow2(usage.budgets.total);
+  let usedLocal = false;
+  if (Object.keys(windows).length === 0 && usage.localRolling) {
+    const local = usage.localRolling;
+    windows["Today (local)"] = { usedPercent: null, valueLabel: formatUsd(local.day) };
+    windows["Last 7 days (local)"] = { usedPercent: null, valueLabel: formatUsd(local.week) };
+    windows["Last 30 days (local)"] = { usedPercent: null, valueLabel: formatUsd(local.month) };
+    usedLocal = true;
+  }
+  if ((usedLocal || usage.includeSpend === true || Object.keys(windows).length === 0) && usage.spend !== undefined) {
+    windows.Spend = { usedPercent: null, valueLabel: formatUsd(usage.spend) };
+  }
+  return {
+    ok: true,
+    configured: true,
+    planLabel: clamp(targetName, LABEL_MAX),
+    usage: { windows }
+  };
+}
+function noTargetData(message) {
+  return {
+    ok: false,
+    configured: true,
+    error: clamp(message, ERROR_MAX),
+    usage: null
+  };
+}
+function formatUsd(value) {
+  if (value === 0)
+    return "$0.00";
+  const decimals = Math.abs(value) < 0.01 ? 4 : 2;
+  return `$${value.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals
+  })}`;
+}
+function usedPercent(budget) {
+  if (budget.cap <= 0)
+    return budget.spend > 0 ? 100 : 0;
+  return Math.round(Math.min(100, Math.max(0, budget.spend / budget.cap * 100)));
+}
+function budgetWindow2(budget) {
+  return {
+    usedPercent: usedPercent(budget),
+    ...budget.resetAt !== undefined ? { resetAt: budget.resetAt } : {}
+  };
+}
+function clamp(value, max) {
+  return value.length <= max ? value : value.slice(0, max);
+}
+
+// shared/exclusions.ts
+var REASONS = {
+  disabled: "disabled in OpenCode",
+  no_key: "no API key",
+  unauthorized: "key rejected",
+  unsupported_proxy: "not a LiteLLM proxy",
+  provider_unreachable: "could not be reached",
+  upstream_error: "returned an error"
+};
+function describeExclusion(code) {
+  return REASONS[code];
+}
+
 // service/app.ts
 var ROLLING_UNAVAILABLE = "Rolling spend is unavailable for this key.";
+var BODY_LIMIT = 64000;
 var error = (status, code, message) => ({
   status,
   body: { error: { code, message } }
 });
+var quotaResult = (data) => ({
+  status: 200,
+  body: { ok: true, data }
+});
+var quotaFailure = (message) => ({
+  status: 200,
+  body: { ok: false, error: { message } }
+});
 function createService(deps) {
   const discover = createDiscovery({
     readText: deps.readText,
+    readCredentialKey: deps.readCredentialKey,
     env: deps.env,
     fetch: deps.fetch,
     now: () => deps.now().getTime()
   });
+  let lastLoggedExclusions = "";
+  const logExcluded = (unavailable) => {
+    if (!deps.log || unavailable.length === 0)
+      return;
+    const summary = unavailable.map((entry) => `${entry.id}: ${entry.code}`).join(", ");
+    if (summary === lastLoggedExclusions)
+      return;
+    lastLoggedExclusions = summary;
+    deps.log(`[litellm-usage] excluded LiteLLM candidates: ${summary}`);
+  };
   return (request, response) => {
-    handle(deps, discover, request).then((answer) => send(response, answer)).catch((cause) => {
-      console.error("[litellm-usage] unhandled service error:", cause);
+    handle(deps, discover, logExcluded, request).then((answer) => send(response, answer)).catch((cause) => {
+      deps.log?.(`[litellm-usage] unhandled service error: ${cause instanceof Error ? cause.message : String(cause)}`);
+      const path = new URL(request.url ?? "/", "http://localhost").pathname;
+      if (path === "/quota") {
+        send(response, quotaFailure("The service could not complete the request."));
+        return;
+      }
       send(response, error(502, "upstream_error", "The service could not complete the request."));
     });
   };
 }
-async function handle(deps, discover, request) {
+async function handle(deps, discover, logExcluded, request) {
   if (request.headers.authorization !== `Bearer ${deps.token}`) {
     return error(401, "unauthorized", "Missing or invalid bearer token.");
   }
   const url = new URL(request.url ?? "/", "http://localhost");
-  if (request.method !== "GET")
-    return error(404, "not_found", "Not found.");
   try {
-    if (url.pathname === "/health")
-      return { status: 200, body: { ok: true } };
-    if (url.pathname === "/providers")
-      return await listProviders(discover, url.searchParams.get("directory"));
-    if (url.pathname === "/usage")
-      return await usage(deps, discover, url);
+    if (request.method === "GET") {
+      if (url.pathname === "/health")
+        return { status: 200, body: { ok: true } };
+      if (url.pathname === "/providers")
+        return await listPickerProviders(deps, discover, logExcluded);
+      return error(404, "not_found", "Not found.");
+    }
+    if (request.method === "POST") {
+      if (url.pathname === "/quota")
+        return await quota(deps, discover, logExcluded, request);
+      if (url.pathname === "/selection")
+        return await selectProvider(deps, discover, logExcluded, request);
+      return error(404, "not_found", "Not found.");
+    }
+    return error(404, "not_found", "Not found.");
   } catch (cause) {
     if (cause instanceof ConfigReadError) {
+      if (url.pathname === "/quota") {
+        return quotaFailure("The OpenCode configuration could not be read.");
+      }
       return error(500, "config_read_error", "The OpenCode configuration could not be read.");
     }
     throw cause;
   }
-  return error(404, "not_found", "Not found.");
 }
-async function listProviders(discover, directory) {
-  const { confirmed } = await discover(directory);
+async function listPickerProviders(deps, discover, logExcluded) {
+  const discovery = await discover(null);
+  logExcluded(discovery.unavailable);
+  const selected = await effectiveSelection(deps.selection, discovery.confirmed);
   const body = {
-    providers: confirmed.map(publicTarget),
-    default: defaultProviderId(confirmed.map((target) => target.id))
+    selected: selected?.id ?? null,
+    providers: [
+      ...discovery.confirmed.map((target) => ({
+        id: target.id,
+        name: target.name,
+        state: "available"
+      })),
+      ...discovery.unavailable.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        state: "unavailable",
+        code: entry.code
+      }))
+    ]
   };
   return { status: 200, body };
 }
-async function usage(deps, discover, url) {
-  const directory = url.searchParams.get("directory");
-  const { confirmed } = await discover(directory);
-  const requested = url.searchParams.get("provider") ?? defaultProviderId(confirmed.map((target2) => target2.id));
-  const target = confirmed.find((candidate) => candidate.id === requested);
-  if (!target)
-    return error(404, "no_provider", `No LiteLLM provider matching '${requested ?? ""}'.`);
+async function selectProvider(deps, discover, logExcluded, request) {
+  const raw = await readBody(request);
+  if (raw === null)
+    return error(400, "bad_request", "Invalid selection.");
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return error(400, "bad_request", "Invalid selection.");
+  }
+  const provider = parsed !== null && typeof parsed === "object" && typeof parsed.provider === "string" ? parsed.provider : null;
+  if (!provider)
+    return error(400, "bad_request", "Invalid selection.");
+  const discovery = await discover(null);
+  logExcluded(discovery.unavailable);
+  if (!discovery.confirmed.some((target) => target.id === provider)) {
+    return error(400, "unknown_provider", "That LiteLLM proxy is not available.");
+  }
+  try {
+    await deps.selection.write(provider);
+  } catch {
+    return error(500, "selection_write_failed", "The selection could not be saved.");
+  }
+  const body = { selected: provider };
+  return { status: 200, body };
+}
+async function quota(deps, discover, logExcluded, request) {
+  const raw = await readBody(request);
+  if (raw === null)
+    return error(400, "bad_request", "Invalid quota request.");
+  const payload = readQuotaProviderRequest(raw);
+  if (!payload)
+    return error(400, "bad_request", "Invalid quota request.");
+  if (payload.method !== "usage.read") {
+    return error(400, "bad_request", "Unsupported quota method.");
+  }
+  const discovery = await discover(null);
+  logExcluded(discovery.unavailable);
+  const target = await effectiveSelection(deps.selection, discovery.confirmed);
+  if (!target) {
+    return quotaResult(noTargetData(noTargetMessage(discovery.unavailable)));
+  }
+  const usage = await readUsage(deps, target);
+  return quotaResult(buildQuotaData(target.name, usage));
+}
+async function readUsage(deps, target) {
   const now = deps.now();
   const timeZone = deps.env.timeZone ?? "UTC";
   const today = localDate(now, timeZone);
-  const body = {};
+  const usage = { spend: target.info.spend };
   if (target.info.budgets)
-    body.budgets = target.info.budgets;
-  if (!target.info.userId) {
-    body.notice = ROLLING_UNAVAILABLE;
-  } else {
+    usage.budgets = target.info.budgets;
+  let rolling = null;
+  if (target.info.userId) {
     const buckets = await readDailyActivity(deps.fetch, target, shiftDate(today, -29), today, offsetMinutes(now, timeZone));
-    if (buckets) {
-      body.rolling = bucketRolling(buckets, today);
-    } else {
-      body.notice = ROLLING_UNAVAILABLE;
-    }
+    if (buckets)
+      rolling = bucketRolling(buckets, today);
   }
-  return { status: 200, body };
+  if (rolling) {
+    usage.rolling = rolling;
+    return usage;
+  }
+  const spendLogs = await readSpendLogs(deps.fetch, target, shiftDate(today, -29), shiftDate(today, 1));
+  if (spendLogs) {
+    usage.rolling = bucketRolling(spendLogs, today);
+    usage.includeSpend = true;
+    return usage;
+  }
+  usage.notice = ROLLING_UNAVAILABLE;
+  const local = await readLocalUsage(deps, target, today);
+  if (local)
+    usage.localRolling = local;
+  return usage;
 }
-function publicTarget(target) {
-  return { id: target.id, name: target.name };
+async function readLocalUsage(deps, target, today) {
+  const configHome = deps.env.xdgConfigHome ?? `${deps.env.home}/.config`;
+  const text = await deps.readText(`${configHome}/openchamber/usage-history.json`).catch(() => null);
+  return readLocalRolling(text, target.id, today);
+}
+async function effectiveSelection(selection, confirmed) {
+  if (confirmed.length === 0)
+    return null;
+  const stored = await selection.read().catch(() => null);
+  if (stored) {
+    const found = confirmed.find((target) => target.id === stored);
+    if (found)
+      return found;
+  }
+  const byDefault = defaultProviderId(confirmed.map((target) => target.id));
+  return confirmed.find((target) => target.id === byDefault) ?? confirmed[0] ?? null;
+}
+function noTargetMessage(unavailable) {
+  if (unavailable.length === 0) {
+    return "No LiteLLM provider found. Add a LiteLLM provider to OpenCode’s config.";
+  }
+  const details = unavailable.map((entry) => `${entry.name}: ${describeExclusion(entry.code)}`).join("; ");
+  return `No usable LiteLLM proxy found. ${details}.`;
+}
+async function readBody(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > BODY_LIMIT)
+      return null;
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 function send(response, answer) {
   response.writeHead(answer.status, { "content-type": "application/json" });
   response.end(JSON.stringify(answer.body));
+}
+
+// service/credentials.ts
+import { join as join2 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+function createCredentialReader(env) {
+  const dbPath = env.vars?.OPENCODE_DB ?? join2(env.xdgDataHome ?? `${env.home}/.local/share`, "opencode", "opencode.db");
+  let connection;
+  let unavailable = false;
+  function open() {
+    if (unavailable)
+      return null;
+    if (connection !== undefined)
+      return connection;
+    try {
+      connection = new DatabaseSync(dbPath, { readOnly: true });
+      return connection;
+    } catch {
+      unavailable = true;
+      connection = null;
+      return null;
+    }
+  }
+  return async (providerId) => {
+    const db = open();
+    if (!db)
+      return null;
+    try {
+      const rows = db.prepare(`SELECT value FROM credential
+           WHERE integration_id = ? AND (active = 1 OR active IS NULL)
+           ORDER BY CASE WHEN active = 1 THEN 0 ELSE 1 END, time_updated DESC`).all(providerId);
+      for (const row of rows) {
+        if (typeof row.value !== "string")
+          continue;
+        try {
+          const parsed = JSON.parse(row.value);
+          if (parsed?.type === "key" && typeof parsed.key === "string" && parsed.key.length > 0) {
+            return parsed.key;
+          }
+        } catch {}
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+// service/selection.ts
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join as join3 } from "node:path";
+function createMemorySelection() {
+  let value = null;
+  return {
+    read: async () => value,
+    write: async (providerId) => {
+      value = providerId;
+    }
+  };
+}
+function createFileSelection(dataDir) {
+  if (!dataDir)
+    return createMemorySelection();
+  const file = join3(dataDir, "selection.json");
+  return {
+    read: async () => {
+      try {
+        const parsed = JSON.parse(await readFile(file, "utf8"));
+        return typeof parsed?.provider === "string" && parsed.provider.length > 0 ? parsed.provider : null;
+      } catch {
+        return null;
+      }
+    },
+    write: async (providerId) => {
+      await mkdir(dataDir, { recursive: true });
+      const temp = `${file}.${process.pid}.tmp`;
+      await writeFile(temp, JSON.stringify({ provider: providerId }), { mode: 384 });
+      await rename(temp, file);
+    }
+  };
 }
 
 // service/main.ts
@@ -526,20 +1138,27 @@ if (!TOKEN) {
 `);
   process.exit(1);
 }
+var env = {
+  home: homedir(),
+  xdgConfigHome: process.env.XDG_CONFIG_HOME,
+  xdgDataHome: process.env.XDG_DATA_HOME,
+  vars: process.env,
+  timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
+};
 var server = createServer(createService({
   token: TOKEN,
   fetch,
   now: () => new Date,
-  env: {
-    home: homedir(),
-    xdgConfigHome: process.env.XDG_CONFIG_HOME,
-    xdgDataHome: process.env.XDG_DATA_HOME,
-    vars: process.env,
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
+  env,
+  readCredentialKey: createCredentialReader(env),
+  selection: createFileSelection(process.env.OPENCHAMBER_SERVICE_DATA_DIR),
+  log: (message) => {
+    process.stderr.write(`${message}
+`);
   },
   readText: async (path) => {
     try {
-      return await readFile(path, "utf8");
+      return await readFile2(path, "utf8");
     } catch {
       return null;
     }

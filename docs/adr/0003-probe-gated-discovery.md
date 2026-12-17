@@ -1,7 +1,10 @@
 # 3. Probe-gated discovery: a candidate is a target only if `/key/info` confirms it
 
 - **Status**: Accepted — amended 2026-10-29 (confirmed targets only; see
-  [ADR-0004](0004-narrow-to-one-key-and-key-budget-windows.md)).
+  [ADR-0004](0004-narrow-to-one-key-and-key-budget-windows.md)). The guest-side
+  exclusion on unconfirmed candidates is narrowed by
+  [ADR-0005](0005-native-usage-provider.md): the picker page sees their id, name
+  and reason; keys and hosts never cross the wire.
 - **Date**: 2026-10-16
 - **Supersedes**: ADR-0002's consequence *"no version or shape gate at config
   discovery"*; corrects the "static list" note in ADR-0001.
